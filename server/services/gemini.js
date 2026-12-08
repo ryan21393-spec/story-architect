@@ -73,6 +73,32 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
             description:
               'Linguistic roots, cross-language etymology, and literary/symbolic meaning of the character’s given name and surname.',
           },
+          additionalNames: {
+            type: Type.ARRAY,
+            description:
+              'All additional names, courtesy names (字 zì), baby/milk names (乳名/小名), art names/sobriquets (号 hào), titles, or aliases this character is known by (in the text or canonical tradition). Return [] if none.',
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                name: {
+                  type: Type.STRING,
+                  description:
+                    'The additional name (e.g., courtesy name, milk/baby name, sobriquet, or alias).',
+                },
+                nameType: {
+                  type: Type.STRING,
+                  description:
+                    'Classification such as "Courtesy Name (字)", "Milk / Baby Name (乳名)", "Sobriquet / Art Name (号)", "Title / Epithet", or "Alias / Nickname".',
+                },
+                etymologyAndMeaning: {
+                  type: Type.STRING,
+                  description:
+                    'Full linguistic etymology, character roots, and literary/symbolic meaning of this additional name—analyzed with the same depth as the primary name.',
+                },
+              },
+              required: ['name', 'nameType', 'etymologyAndMeaning'],
+            },
+          },
           traitsAndCharacteristics: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
@@ -92,6 +118,7 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
           'canonicalName',
           'isNew',
           'nameEtymologyAndMeaning',
+          'additionalNames',
           'traitsAndCharacteristics',
           'chapterSynopsis',
           'visualPrompt',
@@ -249,10 +276,12 @@ export function createGeminiService(config) {
       const systemInstruction = [
         'You are a master literary scholar, narrative architect, and art director.',
         'Analyze the provided chapter thoroughly and return strictly structured JSON adhering to the responseSchema.',
-        'Continuity Rules:',
+        'Continuity & Name Rules:',
         '- Preserve exact canonical names from rollingState.seenCharacters, rollingState.establishedLocations, rollingState.establishedItems, rollingState.runningThemes, and rollingState.subplotColumns whenever an established entity, theme, or subplot recurs.',
-        '- Set characters[].isNew to true ONLY if the character does NOT appear in rollingState.seenCharacters.',
-        '- Provide insightful cross-linguistic Name Etymology & Meaning (tracing roots across Latin, Greek, Hebrew, Old English, French, Japanese, etc., as relevant, plus literary symbolism).',
+        '- Check rollingState.characterAliases so that if a character is addressed by a courtesy name, milk name, title, or alias, you consolidate them under their existing canonicalName rather than creating a duplicate character.',
+        '- Set characters[].isNew to true ONLY if the character does NOT appear in rollingState.seenCharacters (nor under any alias in rollingState.characterAliases).',
+        '- Provide insightful cross-linguistic Name Etymology & Meaning (tracing roots across Chinese/Hanzi, Latin, Greek, Hebrew, Old English, French, Japanese, etc., as relevant, plus literary symbolism).',
+        '- For EVERY character, inspect whether they are known by additional names (such as Chinese courtesy names / 字 zì, baby or milk names / 乳名 / 小名, art names / sobriquets / 号 hào, titles, or aliases—whether mentioned in this chapter or canonically part of the character in known literature). Record every additional name in additionalNames[] with its nameType and a full etymologyAndMeaning analysis matching the depth of their primary name. Return [] if none.',
         '- Craft evocative, consistent visual prompts suitable for classic fine-art book illustrations (no watermarks, no embedded typography). For recognizable published classics, combine textual cues with canonical period-accurate visual portrayals.',
         '- For plotGridUpdates, only include threads that genuinely advance in this chapter; reuse subplot column names rather than fragmenting one subplot into multiple columns.',
       ].join('\n');

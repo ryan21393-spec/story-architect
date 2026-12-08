@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Compass, MapPin, Package, Search, Users } from 'lucide-react';
 import { VisualCard } from '../components/VisualCard.jsx';
+import { AdditionalNamesSection } from '../components/AdditionalNamesSection.jsx';
 import { getChapterDisplayInfo } from '../utils/chapterSplitter.js';
 
 export function EntityIndexView({
@@ -152,6 +153,10 @@ export function EntityIndexView({
                   <div className="etymology-box">
                     <strong>Name Etymology &amp; Meaning:</strong> {meta.nameEtymologyAndMeaning}
                   </div>
+                )}
+
+                {entity.entity_type === 'character' && (
+                  <AdditionalNamesSection additionalNames={meta.additionalNames} />
                 )}
 
                 {Array.isArray(meta.traits) && meta.traits.length > 0 && (

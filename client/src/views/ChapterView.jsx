@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { VisualCard } from '../components/VisualCard.jsx';
+import { AdditionalNamesSection } from '../components/AdditionalNamesSection.jsx';
 import { AnalysisRunnerBar } from '../components/AnalysisRunnerBar.jsx';
 import { getChapterDisplayInfo, isPrologueTitle } from '../utils/chapterSplitter.js';
 
@@ -444,6 +445,14 @@ export function ChapterView({
                           {ch.nameEtymologyAndMeaning}
                         </div>
                       )}
+
+                      <AdditionalNamesSection
+                        additionalNames={
+                          ch.additionalNames?.length > 0
+                            ? ch.additionalNames
+                            : ent?.metadata_json?.additionalNames
+                        }
+                      />
 
                       {ch.traitsAndCharacteristics?.length > 0 && (
                         <div className="traits-row">

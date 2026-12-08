@@ -191,3 +191,107 @@ test('reconcileChapterAnalysis deterministically sets isNew only on first appear
     'Established character visual prompt should be preserved on return'
   );
 });
+
+test('reconcileChapterAnalysis tracks additionalNames (courtesy & milk names) and resolves returning aliases without duplicating characters', () => {
+  const ch1 = reconcileChapterAnalysis({
+    previousRollingState: DEFAULT_ROLLING_STATE,
+    existingEntities: [],
+    chapterNumber: 1,
+    chapterTitle: 'The Peach Garden Oath',
+    rawAnalysis: {
+      summaryAndSetting: {
+        chapterSummary: 'Three heroes swear brotherhood.',
+        timePeriod: 'Late Han Dynasty',
+        atmosphere: 'Heroic',
+        backdrop: 'Peach orchard',
+        visualPrompt: 'Blossoming peach orchard',
+      },
+      plotAndConflict: {
+        keyEvents: ['Liu Bei meets Guan Yu and Zhang Fei.'],
+        centralConflict: 'Yellow Turban rebellion threatens the Han.',
+        visualPrompt: 'Three heroes lighting incense',
+      },
+      characters: [
+        {
+          canonicalName: 'Liu Bei',
+          isNew: true,
+          nameEtymologyAndMeaning: 'Liu (劉, battle-axe/imperial Han surname); Bei (備, prepared/complete).',
+          additionalNames: [
+            {
+              name: 'Xuande',
+              nameType: 'Courtesy Name (字)',
+              etymologyAndMeaning: 'Xuan (玄, profound/mysterious) + De (德, virtue): profound moral virtue.',
+            },
+          ],
+          traitsAndCharacteristics: ['Benevolent', 'Ambitious'],
+          chapterSynopsis: 'Swears the Peach Garden Oath.',
+          visualPrompt: 'Han nobleman in green silk robe',
+        },
+      ],
+      importantLocations: [],
+      importantItems: [],
+      runningThemes: [],
+      plotGridUpdates: [],
+    },
+  });
+
+  assert.equal(ch1.nextRollingState.characterAliases.Xuande, 'Liu Bei');
+  assert.equal(ch1.normalizedAnalysis.characters[0].additionalNames.length, 1);
+
+  const dbEntities = ch1.entityUpserts.map((ent, idx) => ({ id: `e-${idx}`, ...ent }));
+
+  // Chapter 2 refers to Liu Bei solely by his courtesy name "Xuande" and adds a nickname/alias
+  const ch2 = reconcileChapterAnalysis({
+    previousRollingState: ch1.nextRollingState,
+    existingEntities: dbEntities,
+    chapterNumber: 2,
+    chapterTitle: 'Campaign Against the Rebels',
+    rawAnalysis: {
+      summaryAndSetting: {
+        chapterSummary: 'Xuande leads volunteer troops.',
+        timePeriod: 'Han Dynasty',
+        atmosphere: 'Martial',
+        backdrop: 'Northern plain',
+        visualPrompt: 'Han militia camp',
+      },
+      plotAndConflict: {
+        keyEvents: ['Xuande relieves Qingzhou.'],
+        centralConflict: 'Outnumbered volunteers face rebel forces.',
+        visualPrompt: 'Mounted commander directing banners',
+      },
+      characters: [
+        {
+          canonicalName: 'Xuande',
+          isNew: true, // Should be resolved to Liu Bei and corrected to false!
+          nameEtymologyAndMeaning: 'Profound virtue.',
+          additionalNames: [
+            {
+              name: 'Imperial Uncle Liu',
+              nameType: 'Title / Epithet',
+              etymologyAndMeaning: 'Honors his descent from the Han imperial clan.',
+            },
+          ],
+          traitsAndCharacteristics: ['Strategic'],
+          chapterSynopsis: 'Commands the defense of Qingzhou.',
+          visualPrompt: 'Commander on horseback',
+        },
+      ],
+      importantLocations: [],
+      importantItems: [],
+      runningThemes: [],
+      plotGridUpdates: [],
+    },
+  });
+
+  assert.equal(ch2.normalizedAnalysis.characters.length, 1);
+  assert.equal(ch2.normalizedAnalysis.characters[0].canonicalName, 'Liu Bei');
+  assert.equal(ch2.normalizedAnalysis.characters[0].isNew, false);
+
+  const liuBeiEntity = ch2.entityUpserts.find(
+    (e) => e.entity_type === 'character' && e.name === 'Liu Bei'
+  );
+  assert.equal(liuBeiEntity.metadata_json.additionalNames.length, 2);
+  assert.equal(liuBeiEntity.metadata_json.additionalNames[0].name, 'Xuande');
+  assert.equal(liuBeiEntity.metadata_json.additionalNames[1].name, 'Imperial Uncle Liu');
+  assert.equal(ch2.nextRollingState.characterAliases['Imperial Uncle Liu'], 'Liu Bei');
+});

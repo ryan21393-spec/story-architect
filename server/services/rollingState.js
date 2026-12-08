@@ -1,5 +1,6 @@
 export const DEFAULT_ROLLING_STATE = Object.freeze({
   seenCharacters: [],
+  characterAliases: {},
   runningThemes: [],
   establishedLocations: [],
   establishedItems: [],
@@ -35,11 +36,23 @@ export function sanitizeRollingState(state) {
     return result;
   };
 
+  const characterAliases = {};
+  if (raw.characterAliases && typeof raw.characterAliases === 'object') {
+    for (const [alias, canonical] of Object.entries(raw.characterAliases)) {
+      const cleanAlias = cleanLabel(alias);
+      const cleanCanonical = cleanLabel(canonical);
+      if (cleanAlias && cleanCanonical) {
+        characterAliases[cleanAlias] = cleanCanonical;
+      }
+    }
+  }
+
   const rawSubplots = dedupeList(raw.subplotColumns || []);
   const withoutMain = rawSubplots.filter((col) => normalizeKey(col) !== 'main plot');
 
   return {
     seenCharacters: dedupeList(raw.seenCharacters),
+    characterAliases,
     runningThemes: dedupeList(raw.runningThemes),
     establishedLocations: dedupeList(raw.establishedLocations),
     establishedItems: dedupeList(raw.establishedItems),
@@ -59,12 +72,43 @@ function buildCanonicalMap(list) {
   return map;
 }
 
+function mergeAdditionalNames(existingList = [], incomingList = []) {
+  const byKey = new Map();
+
+  for (const entry of existingList || []) {
+    const name = cleanLabel(entry?.name);
+    if (!name) continue;
+    const key = normalizeKey(name);
+    byKey.set(key, {
+      name,
+      nameType: cleanLabel(entry?.nameType || 'Alias'),
+      etymologyAndMeaning: cleanLabel(entry?.etymologyAndMeaning || ''),
+    });
+  }
+
+  for (const entry of incomingList || []) {
+    const name = cleanLabel(entry?.name);
+    if (!name) continue;
+    const key = normalizeKey(name);
+    const prev = byKey.get(key);
+    const nextType = cleanLabel(entry?.nameType || prev?.nameType || 'Alias');
+    const nextEtym = cleanLabel(entry?.etymologyAndMeaning || prev?.etymologyAndMeaning || '');
+    byKey.set(key, {
+      name: prev?.name || name,
+      nameType: nextType,
+      etymologyAndMeaning: nextEtym,
+    });
+  }
+
+  return Array.from(byKey.values());
+}
+
 /**
  * Reconciles AI structured chapter analysis against the book's rolling state
  * and existing canonical entities in the database.
  *
  * - Enforces deterministic `isNew` flags for characters (true ONLY on first appearance)
- * - Resolves canonical casing for returning characters, locations, items, themes, and subplots
+ * - Resolves canonical casing and aliases (courtesy names, milk names, sobriquets)
  * - Produces entity upsert records (including chapter Setting & Plot Scene visual cards)
  * - Produces plot_grid_cells upsert records
  */
@@ -88,11 +132,31 @@ export function reconcileChapterAnalysis({
   const itemMap = buildCanonicalMap(state.establishedItems);
   const subplotMap = buildCanonicalMap(state.subplotColumns);
 
-  // Also index existing DB entities into canonical maps in case chapters are re-analyzed
+  // Build alias -> canonicalName lookup (normalized key -> { aliasDisplay, canonicalName })
+  const aliasToCanonical = new Map();
+  for (const [alias, canonical] of Object.entries(state.characterAliases || {})) {
+    const aKey = normalizeKey(alias);
+    if (aKey && canonical) {
+      aliasToCanonical.set(aKey, { alias: cleanLabel(alias), canonicalName: cleanLabel(canonical) });
+    }
+  }
+
+  // Also index existing DB entities & their additionalNames into canonical maps
   for (const ent of existingEntities) {
     const key = normalizeKey(ent.name);
-    if (ent.entity_type === 'character' && ent.first_chapter_number < chapterNumber) {
-      if (!seenCharMap.has(key)) seenCharMap.set(key, ent.name);
+    if (ent.entity_type === 'character') {
+      if (ent.first_chapter_number < chapterNumber && !seenCharMap.has(key)) {
+        seenCharMap.set(key, ent.name);
+      }
+      const addNames = Array.isArray(ent.metadata_json?.additionalNames)
+        ? ent.metadata_json.additionalNames
+        : [];
+      for (const add of addNames) {
+        const aKey = normalizeKey(add?.name);
+        if (aKey && !aliasToCanonical.has(aKey)) {
+          aliasToCanonical.set(aKey, { alias: cleanLabel(add.name), canonicalName: ent.name });
+        }
+      }
     }
     if (ent.entity_type === 'location' && ent.first_chapter_number < chapterNumber) {
       if (!locationMap.has(key)) locationMap.set(key, ent.name);
@@ -173,24 +237,30 @@ export function reconcileChapterAnalysis({
     preserveImage: Boolean(existingPlotScene?.image_url),
   });
 
-  // 3. Characters (deterministic isNew check)
+  // 3. Characters (deterministic isNew check + alias consolidation)
   const chapterSeenCharKeys = new Set();
   const characters = [];
 
   for (const rawChar of Array.isArray(rawAnalysis?.characters) ? rawAnalysis.characters : []) {
     const rawName = cleanLabel(rawChar?.canonicalName);
     if (!rawName) continue;
-    const key = normalizeKey(rawName);
+
+    // Resolve alias -> canonical name if this character was previously recorded under another name
+    const rawKey = normalizeKey(rawName);
+    const aliasMatch = aliasToCanonical.get(rawKey);
+    const resolvedCanonical = aliasMatch?.canonicalName || rawName;
+    const key = normalizeKey(resolvedCanonical);
+
     if (chapterSeenCharKeys.has(key)) continue;
     chapterSeenCharKeys.add(key);
 
     const existing = entityLookup.get(`character::${key}`);
-    const canonicalName = existing?.name || seenCharMap.get(key) || rawName;
+    const canonicalName = existing?.name || seenCharMap.get(key) || resolvedCanonical;
 
     // Strictly true ONLY if the character has not appeared in any earlier chapter
     const appearedBefore =
       (existing && existing.first_chapter_number < chapterNumber) ||
-      (!existing && seenCharMap.has(key));
+      (!existing && (seenCharMap.has(key) || Boolean(aliasMatch)));
     const isNew = !appearedBefore;
 
     if (!seenCharMap.has(key)) {
@@ -204,19 +274,41 @@ export function reconcileChapterAnalysis({
       .map(cleanLabel)
       .filter(Boolean);
 
+    const rawAdditional = (Array.isArray(rawChar?.additionalNames) ? rawChar.additionalNames : [])
+      .map((item) => ({
+        name: cleanLabel(item?.name),
+        nameType: cleanLabel(item?.nameType || 'Alias'),
+        etymologyAndMeaning: cleanLabel(item?.etymologyAndMeaning || ''),
+      }))
+      .filter((item) => item.name && normalizeKey(item.name) !== key);
+
+    const prevMeta = existing?.metadata_json && typeof existing.metadata_json === 'object'
+      ? existing.metadata_json
+      : {};
+    const mergedAdditionalNames = mergeAdditionalNames(
+      Array.isArray(prevMeta.additionalNames) ? prevMeta.additionalNames : [],
+      rawAdditional
+    );
+
+    // Register every additional name in aliasToCanonical for future chapters
+    for (const add of mergedAdditionalNames) {
+      const aKey = normalizeKey(add.name);
+      if (aKey && aKey !== key && !aliasToCanonical.has(aKey)) {
+        aliasToCanonical.set(aKey, { alias: add.name, canonicalName });
+      }
+    }
+
     const normalizedChar = {
       canonicalName,
       isNew,
       nameEtymologyAndMeaning: cleanLabel(rawChar?.nameEtymologyAndMeaning || ''),
+      additionalNames: rawAdditional.length > 0 ? rawAdditional : mergedAdditionalNames,
       traitsAndCharacteristics: traits,
       chapterSynopsis: cleanLabel(rawChar?.chapterSynopsis || ''),
       visualPrompt: cleanLabel(rawChar?.visualPrompt || ''),
     };
     characters.push(normalizedChar);
 
-    const prevMeta = existing?.metadata_json && typeof existing.metadata_json === 'object'
-      ? existing.metadata_json
-      : {};
     const prevAppearances = Array.isArray(prevMeta.appearances) ? prevMeta.appearances : [];
     const appearances = Array.from(new Set([...prevAppearances, chapterNumber])).sort((a, b) => a - b);
     const mergedTraits = Array.from(
@@ -240,6 +332,7 @@ export function reconcileChapterAnalysis({
       metadata_json: {
         nameEtymologyAndMeaning:
           normalizedChar.nameEtymologyAndMeaning || prevMeta.nameEtymologyAndMeaning || '',
+        additionalNames: mergedAdditionalNames,
         traits: mergedTraits,
         appearances,
         chapterSynopses,
@@ -427,8 +520,14 @@ export function reconcileChapterAnalysis({
 
   const plotGridUpdates = Array.from(plotGridCellMap.values());
 
+  const nextCharacterAliases = {};
+  for (const { alias, canonicalName } of aliasToCanonical.values()) {
+    nextCharacterAliases[alias] = canonicalName;
+  }
+
   const nextRollingState = sanitizeRollingState({
     seenCharacters: Array.from(seenCharMap.values()),
+    characterAliases: nextCharacterAliases,
     runningThemes: Array.from(themeMap.values()),
     establishedLocations: Array.from(locationMap.values()),
     establishedItems: Array.from(itemMap.values()),
