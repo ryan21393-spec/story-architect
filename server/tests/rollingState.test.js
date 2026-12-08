@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildRollingStateFromChapters,
   DEFAULT_ROLLING_STATE,
   reconcileChapterAnalysis,
   sanitizeRollingState,
@@ -294,4 +295,160 @@ test('reconcileChapterAnalysis tracks additionalNames (courtesy & milk names) an
   assert.equal(liuBeiEntity.metadata_json.additionalNames[0].name, 'Xuande');
   assert.equal(liuBeiEntity.metadata_json.additionalNames[1].name, 'Imperial Uncle Liu');
   assert.equal(ch2.nextRollingState.characterAliases['Imperial Uncle Liu'], 'Liu Bei');
+});
+
+test('reconcileChapterAnalysis enforces point-in-time titles and creates character_variant on visual transformation', () => {
+  // Suppose Xiahou Dun debuted in Ch. 1 (both eyes intact) and loses an eye in Ch. 18,
+  // while Cao Cao had "Prime Minister" recorded in Ch. 14 and we re-analyze Ch. 4.
+  const existingCaoCao = {
+    id: 'ent-caocao',
+    entity_type: 'character',
+    name: 'Cao Cao',
+    first_chapter_number: 1,
+    visual_prompt: 'Young Han cavalry captain without imperial regalia',
+    image_url: 'https://cdn.example/caocao-ch1.webp',
+    metadata_json: {
+      nameEtymologyAndMeaning: 'Cao Mengde.',
+      additionalNames: [
+        {
+          name: 'Mengde',
+          nameType: 'Courtesy Name (字)',
+          etymologyAndMeaning: 'Virtuous excellence.',
+          firstChapterNumber: 1,
+        },
+        {
+          name: 'Prime Minister',
+          nameType: 'Title / Office',
+          etymologyAndMeaning: 'Imperial chancellor.',
+          firstChapterNumber: 14,
+        },
+      ],
+      traits: ['Shrewd'],
+      appearances: [1, 14],
+    },
+  };
+
+  const ch4Reanalysis = reconcileChapterAnalysis({
+    previousRollingState: DEFAULT_ROLLING_STATE,
+    existingEntities: [existingCaoCao],
+    chapterNumber: 4,
+    chapterTitle: 'Chapter 4',
+    rawAnalysis: {
+      summaryAndSetting: {
+        chapterSummary: 'Cao Cao flees the capital.',
+        timePeriod: 'Late Han',
+        atmosphere: 'Tense',
+        backdrop: 'Country road',
+        visualPrompt: 'Dusty road',
+      },
+      plotAndConflict: {
+        keyEvents: ['Cao Cao escapes Dong Zhuo.'],
+        centralConflict: 'Survival',
+        visualPrompt: 'Mounted fugitive',
+      },
+      characters: [
+        {
+          canonicalName: 'Cao Cao',
+          isNew: false,
+          nameEtymologyAndMeaning: 'Cao Mengde.',
+          additionalNames: [],
+          traitsAndCharacteristics: ['Calculating'],
+          chapterSynopsis: 'Flees Luoyang.',
+          hasVisualTransformation: false,
+          visualTransformationReason: '',
+          visualPrompt: 'Young Han officer in travel cloak',
+        },
+      ],
+      importantLocations: [],
+      importantItems: [],
+      runningThemes: [],
+      plotGridUpdates: [],
+    },
+  });
+
+  // Ch. 4 character card MUST include Mengde (Ch. 1 <= 4) and MUST EXCLUDE Prime Minister (Ch. 14 > 4)
+  const ch4Names = ch4Reanalysis.normalizedAnalysis.characters[0].additionalNames.map((a) => a.name);
+  assert.deepEqual(ch4Names, ['Mengde']);
+
+  // Now test Xiahou Dun transforming in Ch. 18
+  const existingXiahou = {
+    id: 'ent-xiahou',
+    entity_type: 'character',
+    name: 'Xiahou Dun',
+    first_chapter_number: 5,
+    visual_prompt: 'Fierce Han general with both eyes intact',
+    image_url: 'https://cdn.example/xiahou-ch5.webp',
+    metadata_json: { appearances: [5], additionalNames: [] },
+  };
+
+  const ch18 = reconcileChapterAnalysis({
+    previousRollingState: { ...DEFAULT_ROLLING_STATE, seenCharacters: ['Xiahou Dun'] },
+    existingEntities: [existingXiahou],
+    chapterNumber: 18,
+    chapterTitle: 'Chapter 18',
+    rawAnalysis: {
+      summaryAndSetting: {
+        chapterSummary: 'Battle at Xiapi.',
+        timePeriod: 'Han',
+        atmosphere: 'Fierce',
+        backdrop: 'Battlefield',
+        visualPrompt: 'Battlefield',
+      },
+      plotAndConflict: {
+        keyEvents: ['Xiahou Dun takes an arrow to the eye.'],
+        centralConflict: 'Siege battle',
+        visualPrompt: 'Battle clash',
+      },
+      characters: [
+        {
+          canonicalName: 'Xiahou Dun',
+          isNew: false,
+          nameEtymologyAndMeaning: 'Xiahou Dun.',
+          additionalNames: [],
+          traitsAndCharacteristics: ['Ferocious'],
+          chapterSynopsis: 'Loses left eye to an arrow and swallows it.',
+          hasVisualTransformation: true,
+          visualTransformationReason: 'Struck in the left eye by an arrow; wears an eyepatch henceforth.',
+          visualPrompt: 'Battle-hardened general wearing a black leather eyepatch over his left eye',
+        },
+      ],
+      importantLocations: [],
+      importantItems: [],
+      runningThemes: [],
+      plotGridUpdates: [],
+    },
+  });
+
+  const baseUpsert = ch18.entityUpserts.find(
+    (e) => e.entity_type === 'character' && e.name === 'Xiahou Dun'
+  );
+  const variantUpsert = ch18.entityUpserts.find((e) => e.entity_type === 'character_variant');
+  assert.equal(
+    baseUpsert.visual_prompt,
+    'Fierce Han general with both eyes intact',
+    'Earlier chapters portrait prompt must remain untouched'
+  );
+  assert.ok(variantUpsert, 'Should emit character_variant for Ch. 18+');
+  assert.equal(variantUpsert.first_chapter_number, 18);
+  assert.equal(variantUpsert.metadata_json.parentCharacterName, 'Xiahou Dun');
+  assert.ok(variantUpsert.visual_prompt.includes('eyepatch'));
+
+  // buildRollingStateFromChapters strictly excludes later chapters when building prior state
+  const priorOnly = buildRollingStateFromChapters([
+    {
+      chapter_number: 1,
+      analysis_json: {
+        characters: [
+          { canonicalName: 'Cao Cao', additionalNames: [{ name: 'Mengde' }] },
+        ],
+        importantLocations: [],
+        importantItems: [],
+        runningThemes: [],
+        plotGridUpdates: [],
+      },
+    },
+  ]);
+  assert.deepEqual(priorOnly.seenCharacters, ['Cao Cao']);
+  assert.equal(priorOnly.characterAliases.Mengde, 'Cao Cao');
+  assert.equal(priorOnly.characterAliases['Prime Minister'], undefined);
 });

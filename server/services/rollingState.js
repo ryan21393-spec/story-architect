@@ -72,17 +72,26 @@ function buildCanonicalMap(list) {
   return map;
 }
 
-function mergeAdditionalNames(existingList = [], incomingList = []) {
+function mergeAdditionalNames(
+  existingList = [],
+  incomingList = [],
+  chapterNumber = 1,
+  defaultFirstChapter = 1
+) {
   const byKey = new Map();
 
   for (const entry of existingList || []) {
     const name = cleanLabel(entry?.name);
     if (!name) continue;
+    const entryChapter = Number(entry?.firstChapterNumber) || defaultFirstChapter;
+    // When re-analyzing `chapterNumber`, let the fresh incoming list replace entries that originated in `chapterNumber`
+    if (entryChapter === chapterNumber) continue;
     const key = normalizeKey(name);
     byKey.set(key, {
       name,
       nameType: cleanLabel(entry?.nameType || 'Alias'),
       etymologyAndMeaning: cleanLabel(entry?.etymologyAndMeaning || ''),
+      firstChapterNumber: entryChapter,
     });
   }
 
@@ -93,14 +102,87 @@ function mergeAdditionalNames(existingList = [], incomingList = []) {
     const prev = byKey.get(key);
     const nextType = cleanLabel(entry?.nameType || prev?.nameType || 'Alias');
     const nextEtym = cleanLabel(entry?.etymologyAndMeaning || prev?.etymologyAndMeaning || '');
+    const firstChapterNumber = prev?.firstChapterNumber
+      ? Math.min(prev.firstChapterNumber, chapterNumber)
+      : chapterNumber;
     byKey.set(key, {
       name: prev?.name || name,
       nameType: nextType,
       etymologyAndMeaning: nextEtym,
+      firstChapterNumber,
     });
   }
 
-  return Array.from(byKey.values());
+  return Array.from(byKey.values()).sort(
+    (a, b) => (a.firstChapterNumber || 1) - (b.firstChapterNumber || 1)
+  );
+}
+
+/**
+ * Deterministically reconstructs a Rolling Story State from an ordered list
+ * of completed chapters (e.g. chapters 1..N-1) so re-analyzing an earlier chapter
+ * never leaks knowledge from later chapters.
+ */
+export function buildRollingStateFromChapters(chapters = []) {
+  const ordered = [...(chapters || [])]
+    .filter((ch) => ch && ch.analysis_json)
+    .sort((a, b) => Number(a.chapter_number) - Number(b.chapter_number));
+
+  const seenCharMap = new Map();
+  const characterAliases = {};
+  const themeMap = new Map();
+  const locationMap = new Map();
+  const itemMap = new Map();
+  const subplotMap = new Map([['main plot', 'Main Plot']]);
+
+  for (const ch of ordered) {
+    const a = ch.analysis_json || {};
+    for (const char of Array.isArray(a.characters) ? a.characters : []) {
+      const name = cleanLabel(char?.canonicalName);
+      const key = normalizeKey(name);
+      if (name && !seenCharMap.has(key)) {
+        seenCharMap.set(key, name);
+      }
+      const canonical = seenCharMap.get(key) || name;
+      for (const add of Array.isArray(char?.additionalNames) ? char.additionalNames : []) {
+        const alias = cleanLabel(add?.name);
+        if (alias && canonical) {
+          characterAliases[alias] = canonical;
+        }
+      }
+    }
+    for (const loc of Array.isArray(a.importantLocations) ? a.importantLocations : []) {
+      const name = cleanLabel(loc?.name);
+      const key = normalizeKey(name);
+      if (name && !locationMap.has(key)) locationMap.set(key, name);
+    }
+    for (const item of Array.isArray(a.importantItems) ? a.importantItems : []) {
+      const name = cleanLabel(item?.name);
+      const key = normalizeKey(name);
+      if (name && !itemMap.has(key)) itemMap.set(key, name);
+    }
+    for (const theme of Array.isArray(a.runningThemes) ? a.runningThemes : []) {
+      const name = cleanLabel(theme?.theme);
+      const key = normalizeKey(name);
+      if (name && !themeMap.has(key)) themeMap.set(key, name);
+    }
+    for (const beat of Array.isArray(a.plotGridUpdates) ? a.plotGridUpdates : []) {
+      const col = cleanLabel(beat?.plotColumnName);
+      const key = normalizeKey(col);
+      if (col && key !== 'main plot' && !subplotMap.has(key)) {
+        subplotMap.set(key, col);
+      }
+    }
+  }
+
+  return sanitizeRollingState({
+    seenCharacters: Array.from(seenCharMap.values()),
+    characterAliases,
+    runningThemes: Array.from(themeMap.values()),
+    establishedLocations: Array.from(locationMap.values()),
+    establishedItems: Array.from(itemMap.values()),
+    subplotColumns: Array.from(subplotMap.values()),
+  });
 }
 
 /**
@@ -287,24 +369,43 @@ export function reconcileChapterAnalysis({
       : {};
     const mergedAdditionalNames = mergeAdditionalNames(
       Array.isArray(prevMeta.additionalNames) ? prevMeta.additionalNames : [],
-      rawAdditional
+      rawAdditional,
+      chapterNumber,
+      existing?.first_chapter_number || chapterNumber
     );
 
-    // Register every additional name in aliasToCanonical for future chapters
-    for (const add of mergedAdditionalNames) {
+    // Knowledge known as of `chapterNumber` (excludes any titles/aliases discovered in later chapters)
+    const knownNamesUpToChapter = mergedAdditionalNames.filter(
+      (entry) => (Number(entry.firstChapterNumber) || 1) <= chapterNumber
+    );
+
+    // Register additional names known up to this chapter in aliasToCanonical
+    for (const add of knownNamesUpToChapter) {
       const aKey = normalizeKey(add.name);
       if (aKey && aKey !== key && !aliasToCanonical.has(aKey)) {
         aliasToCanonical.set(aKey, { alias: add.name, canonicalName });
       }
     }
 
+    const hasVisualTransformation = Boolean(
+      existing &&
+        chapterNumber > existing.first_chapter_number &&
+        rawChar?.hasVisualTransformation &&
+        cleanLabel(rawChar?.visualPrompt || '')
+    );
+    const visualTransformationReason = hasVisualTransformation
+      ? cleanLabel(rawChar?.visualTransformationReason || 'Visual appearance changed in this chapter.')
+      : '';
+
     const normalizedChar = {
       canonicalName,
       isNew,
       nameEtymologyAndMeaning: cleanLabel(rawChar?.nameEtymologyAndMeaning || ''),
-      additionalNames: rawAdditional.length > 0 ? rawAdditional : mergedAdditionalNames,
+      additionalNames: knownNamesUpToChapter,
       traitsAndCharacteristics: traits,
       chapterSynopsis: cleanLabel(rawChar?.chapterSynopsis || ''),
+      hasVisualTransformation,
+      visualTransformationReason,
       visualPrompt: cleanLabel(rawChar?.visualPrompt || ''),
     };
     characters.push(normalizedChar);
@@ -340,6 +441,28 @@ export function reconcileChapterAnalysis({
       },
       preserveImage: Boolean(existing?.image_url),
     });
+
+    // If the character undergoes a major permanent visual change in this later chapter
+    // (e.g., Xiahou Dun losing his eye and wearing an eyepatch), create a chapter-scoped
+    // portrait variant effective from `chapterNumber` onward without altering earlier chapters.
+    if (hasVisualTransformation) {
+      const variantName = `${canonicalName} (Ch. ${chapterNumber}+)`;
+      const existingVariant = entityLookup.get(
+        `character_variant::${normalizeKey(variantName)}`
+      );
+      entityUpserts.push({
+        entity_type: 'character_variant',
+        name: existingVariant?.name || variantName,
+        first_chapter_number: chapterNumber,
+        visual_prompt: normalizedChar.visualPrompt,
+        metadata_json: {
+          parentCharacterName: canonicalName,
+          effectiveFromChapter: chapterNumber,
+          transformationReason: visualTransformationReason,
+        },
+        preserveImage: Boolean(existingVariant?.image_url),
+      });
+    }
   }
 
   // 4. Important Locations

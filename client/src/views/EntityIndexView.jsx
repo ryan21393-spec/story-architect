@@ -17,6 +17,25 @@ export function EntityIndexView({
 }) {
   const [search, setSearch] = useState('');
   const [subFilter, setSubFilter] = useState('all'); // 'all' | 'location' | 'item'
+  const [selectedPhaseByChar, setSelectedPhaseByChar] = useState({});
+
+  const variantsByParent = useMemo(() => {
+    const map = new Map();
+    for (const ent of entities || []) {
+      if (ent.entity_type !== 'character_variant') continue;
+      const parentKey = String(ent.metadata_json?.parentCharacterName || '')
+        .trim()
+        .toLowerCase();
+      if (!parentKey) continue;
+      const list = map.get(parentKey) || [];
+      list.push(ent);
+      map.set(parentKey, list);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => Number(a.first_chapter_number) - Number(b.first_chapter_number));
+    }
+    return map;
+  }, [entities]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -130,10 +149,19 @@ export function EntityIndexView({
               ? getChapterDisplayInfo(debutChapter, chapters).badgeLabel
               : `Ch. ${entity.first_chapter_number}`;
 
+            const variants =
+              entity.entity_type === 'character'
+                ? variantsByParent.get(entity.name.trim().toLowerCase()) || []
+                : [];
+            const allPhases = variants.length > 0 ? [entity, ...variants] : [entity];
+            const selectedPhaseId = selectedPhaseByChar[entity.id] || entity.id;
+            const displayedEntity =
+              allPhases.find((p) => p.id === selectedPhaseId) || entity;
+
             return (
               <VisualCard
                 key={entity.id}
-                entity={entity}
+                entity={displayedEntity}
                 title={entity.name}
                 subtitle={`${
                   entity.entity_type === 'character'
@@ -142,13 +170,47 @@ export function EntityIndexView({
                       ? 'Location'
                       : 'Item / Object'
                 } · Debut ${debutLabel}`}
-                entityType={entity.entity_type}
-                visualPrompt={entity.visual_prompt}
-                generating={busyImageIds.has(entity.id)}
-                uploading={uploadingImageIds.has(entity.id)}
+                entityType={displayedEntity.entity_type}
+                variantBadge={
+                  displayedEntity.entity_type === 'character_variant'
+                    ? `Ch. ${displayedEntity.first_chapter_number}+ Look`
+                    : ''
+                }
+                visualPrompt={displayedEntity.visual_prompt}
+                generating={busyImageIds.has(displayedEntity.id)}
+                uploading={uploadingImageIds.has(displayedEntity.id)}
                 onGenerateImage={onGenerateImage}
                 onUploadImage={onUploadImage}
               >
+                {allPhases.length > 1 && (
+                  <div className="chapter-chip-list">
+                    {allPhases.map((phase, idx) => (
+                      <button
+                        key={phase.id}
+                        type="button"
+                        className="chapter-jump-chip"
+                        style={
+                          phase.id === displayedEntity.id
+                            ? {
+                                background: 'var(--accent-primary)',
+                                color: 'var(--ink-inverse)',
+                                borderColor: 'var(--accent-primary)',
+                              }
+                            : undefined
+                        }
+                        onClick={() =>
+                          setSelectedPhaseByChar((prev) => ({
+                            ...prev,
+                            [entity.id]: phase.id,
+                          }))
+                        }
+                      >
+                        {idx === 0 ? `Debut (${debutLabel})` : `Ch. ${phase.first_chapter_number}+`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {meta.nameEtymologyAndMeaning && (
                   <div className="etymology-box">
                     <strong>Name Etymology &amp; Meaning:</strong> {meta.nameEtymologyAndMeaning}

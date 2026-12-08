@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { formatSupabaseError } from '../services/supabase.js';
 import {
+  buildRollingStateFromChapters,
   normalizeKey,
   reconcileChapterAnalysis,
   sanitizeRollingState,
@@ -40,20 +41,24 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
         });
       }
 
-      // 2. Fetch target chapter
-      let chapterQuery = db.from('chapters').select('*').eq('book_id', bookId);
-      if (chapterId) {
-        chapterQuery = chapterQuery.eq('id', chapterId);
-      } else {
-        chapterQuery = chapterQuery.eq('chapter_number', Number(chapterNumber));
+      // 2. Fetch target chapter and all book chapters to build a strict point-in-time rolling state
+      const { data: allBookChapters, error: allChapErr } = await db
+        .from('chapters')
+        .select('*')
+        .eq('book_id', bookId)
+        .order('chapter_number', { ascending: true });
+
+      if (allChapErr) {
+        throw new Error(formatSupabaseError(allChapErr, supabaseService.schema));
       }
 
-      const { data: chapter, error: chapErr } = await chapterQuery.single();
-      if (chapErr || !chapter) {
+      const chapter = (allBookChapters || []).find((ch) =>
+        chapterId ? ch.id === chapterId : Number(ch.chapter_number) === Number(chapterNumber)
+      );
+
+      if (!chapter) {
         return res.status(404).json({
-          error: chapErr
-            ? formatSupabaseError(chapErr, supabaseService.schema)
-            : 'Chapter not found.',
+          error: 'Chapter not found.',
         });
       }
       targetChapter = chapter;
@@ -74,7 +79,20 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
         throw new Error(formatSupabaseError(entErr, supabaseService.schema));
       }
 
-      const previousRollingState = sanitizeRollingState(book.rolling_state);
+      // Build rolling state strictly from earlier chapters (< current chapter_number)
+      // so re-analyzing an earlier chapter never leaks future titles or events into Gemini's prompt
+      const priorCompletedChapters = (allBookChapters || []).filter(
+        (ch) =>
+          Number(ch.chapter_number) < Number(chapter.chapter_number) &&
+          ch.status === 'completed' &&
+          ch.analysis_json
+      );
+      const previousRollingState =
+        priorCompletedChapters.length > 0
+          ? buildRollingStateFromChapters(priorCompletedChapters)
+          : chapter.chapter_number === 1
+            ? sanitizeRollingState({})
+            : sanitizeRollingState(book.rolling_state);
 
       // 4. Call Gemini Structured Outputs
       const rawAnalysis = await geminiService.analyzeChapter({
@@ -167,6 +185,20 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
         }
       }
 
+      // Recompute rolling_state across all completed chapters so re-analyzing an earlier chapter
+      // updates earlier facts without erasing later completed chapters' rolling state
+      const updatedChaptersSnapshot = (allBookChapters || []).map((c) =>
+        c.id === chapter.id
+          ? { ...c, analysis_json: normalizedAnalysis, status: 'completed' }
+          : c
+      );
+      const hasLaterCompleted = updatedChaptersSnapshot.some(
+        (c) => Number(c.chapter_number) > Number(chapter.chapter_number) && c.status === 'completed'
+      );
+      const persistedRollingState = hasLaterCompleted
+        ? buildRollingStateFromChapters(updatedChaptersSnapshot)
+        : nextRollingState;
+
       // 8. Save chapter analysis & updated rolling state immediately
       const [{ data: updatedChapter, error: saveChapErr }, { error: saveBookErr }] =
         await Promise.all([
@@ -181,7 +213,7 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
             .single(),
           db
             .from('books')
-            .update({ rolling_state: nextRollingState })
+            .update({ rolling_state: persistedRollingState })
             .eq('id', bookId),
         ]);
 
@@ -205,7 +237,7 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
 
       res.json({
         chapter: updatedChapter,
-        rollingState: nextRollingState,
+        rollingState: persistedRollingState,
         entities: allEntities || [],
         plotGridCells: allPlotCells || [],
       });

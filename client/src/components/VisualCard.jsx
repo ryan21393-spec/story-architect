@@ -15,6 +15,7 @@ export function VisualCard({
   entityType = 'setting',
   isNew = false,
   isReusedPortrait = false,
+  variantBadge = '',
   visualPrompt,
   children,
   generating = false,
@@ -55,7 +56,11 @@ export function VisualCard({
   };
 
   const mediaRatioClass =
-    entityType === 'character' ? 'portrait' : entityType === 'item' ? 'square' : '';
+    entityType === 'character' || entityType === 'character_variant'
+      ? 'portrait'
+      : entityType === 'item'
+        ? 'square'
+        : '';
 
   return (
     <article className="visual-card">
@@ -72,6 +77,7 @@ export function VisualCard({
         <div className="visual-card-overlay-badges">
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {isNew && <span className="badge badge-new">NEW</span>}
+            {variantBadge && <span className="badge badge-main-plot">{variantBadge}</span>}
             {isReusedPortrait && imageUrl && (
               <span className="badge badge-reused">Established Portrait</span>
             )}

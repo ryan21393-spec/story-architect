@@ -99,6 +99,36 @@ export function ChapterView({
     );
   }, [chapter, entities, entityMap]);
 
+  const variantsByParent = useMemo(() => {
+    const map = new Map();
+    for (const ent of entities || []) {
+      if (ent.entity_type !== 'character_variant') continue;
+      const parentKey = normalizeKey(ent.metadata_json?.parentCharacterName || '');
+      if (!parentKey) continue;
+      const list = map.get(parentKey) || [];
+      list.push(ent);
+      map.set(parentKey, list);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => Number(a.first_chapter_number) - Number(b.first_chapter_number));
+    }
+    return map;
+  }, [entities]);
+
+  const resolveCharacterCardEntity = (canonicalName, chapterNum) => {
+    const charKey = normalizeKey(canonicalName);
+    const base = entityMap.get(`character::${charKey}`) || null;
+    const variants = (variantsByParent.get(charKey) || []).filter(
+      (v) => Number(v.first_chapter_number) <= Number(chapterNum)
+    );
+    const activeVariant = variants.length > 0 ? variants[variants.length - 1] : null;
+    return {
+      baseEntity: base,
+      activeEntity: activeVariant || base,
+      activeVariant,
+    };
+  };
+
   // Gather all entities associated with this chapter for "Generate All Images for Chapter"
   const chapterVisualEntities = useMemo(() => {
     if (!chapter || !analysis) return [];
@@ -106,8 +136,11 @@ export function ChapterView({
     if (settingEntity) list.push(settingEntity);
     if (plotSceneEntity) list.push(plotSceneEntity);
     for (const ch of analysis.characters || []) {
-      const ent = entityMap.get(`character::${normalizeKey(ch.canonicalName)}`);
-      if (ent) list.push(ent);
+      const { activeEntity } = resolveCharacterCardEntity(
+        ch.canonicalName,
+        chapter.chapter_number
+      );
+      if (activeEntity) list.push(activeEntity);
     }
     for (const loc of analysis.importantLocations || []) {
       const ent = entityMap.get(`location::${normalizeKey(loc.name)}`);
@@ -118,7 +151,7 @@ export function ChapterView({
       if (ent) list.push(ent);
     }
     return list;
-  }, [chapter, analysis, settingEntity, plotSceneEntity, entityMap]);
+  }, [chapter, analysis, settingEntity, plotSceneEntity, entityMap, variantsByParent]);
 
   if (!chapter) {
     return (
@@ -416,29 +449,81 @@ export function ChapterView({
             {analysis.characters?.length > 0 ? (
               <div className="visual-cards-grid">
                 {analysis.characters.map((ch) => {
-                  const ent = entityMap.get(`character::${normalizeKey(ch.canonicalName)}`);
-                  const isReused = Boolean(
-                    ent && ent.first_chapter_number < chapter.chapter_number
+                  const { baseEntity, activeEntity, activeVariant } = resolveCharacterCardEntity(
+                    ch.canonicalName,
+                    chapter.chapter_number
                   );
+                  const isReused = Boolean(
+                    activeEntity &&
+                      activeEntity.first_chapter_number < chapter.chapter_number
+                  );
+                  const variantBadge = activeVariant
+                    ? activeVariant.first_chapter_number === chapter.chapter_number
+                      ? `Updated Look (Ch. ${activeVariant.first_chapter_number})`
+                      : `Ch. ${activeVariant.first_chapter_number}+ Look`
+                    : '';
+
+                  // Combine chapter's additionalNames with prior-chapter names (firstChapterNumber <= current chapter)
+                  // so future titles (e.g., Prime Minister in Ch. 14) NEVER leak onto earlier chapters.
+                  const priorKnownNames = (
+                    Array.isArray(baseEntity?.metadata_json?.additionalNames)
+                      ? baseEntity.metadata_json.additionalNames
+                      : []
+                  ).filter(
+                    (entry) =>
+                      (Number(entry?.firstChapterNumber) ||
+                        baseEntity?.first_chapter_number ||
+                        1) <= Number(chapter.chapter_number)
+                  );
+                  const chapterNames = Array.isArray(ch.additionalNames) ? ch.additionalNames : [];
+                  const combinedNamesMap = new Map();
+                  for (const item of [...priorKnownNames, ...chapterNames]) {
+                    const k = normalizeKey(item?.name);
+                    if (k && !combinedNamesMap.has(k)) {
+                      combinedNamesMap.set(k, item);
+                    }
+                  }
+                  const knownNamesUpToHere = Array.from(combinedNamesMap.values());
+
+                  const debutCh = baseEntity
+                    ? chapters.find((c) => c.chapter_number === baseEntity.first_chapter_number)
+                    : null;
+                  const debutLabel = debutCh
+                    ? getChapterDisplayInfo(debutCh, chapters).badgeLabel
+                    : baseEntity
+                      ? `Ch. ${baseEntity.first_chapter_number}`
+                      : undefined;
+
                   return (
                     <VisualCard
                       key={ch.canonicalName}
-                      entity={ent}
+                      entity={activeEntity}
                       title={ch.canonicalName}
                       subtitle={
-                        ent
-                          ? `First appeared in Ch. ${ent.first_chapter_number}`
-                          : undefined
+                        debutLabel ? `First appeared in ${debutLabel}` : undefined
                       }
-                      entityType="character"
+                      entityType={activeEntity?.entity_type || 'character'}
                       isNew={Boolean(ch.isNew)}
                       isReusedPortrait={isReused}
-                      visualPrompt={ent?.visual_prompt || ch.visualPrompt}
-                      generating={Boolean(ent && busyImageIds.has(ent.id))}
-                      uploading={Boolean(ent && uploadingImageIds.has(ent.id))}
+                      variantBadge={variantBadge}
+                      visualPrompt={activeEntity?.visual_prompt || ch.visualPrompt}
+                      generating={Boolean(activeEntity && busyImageIds.has(activeEntity.id))}
+                      uploading={Boolean(
+                        activeEntity && uploadingImageIds.has(activeEntity.id)
+                      )}
                       onGenerateImage={onGenerateImage}
                       onUploadImage={onUploadImage}
                     >
+                      {activeVariant?.metadata_json?.transformationReason &&
+                        activeVariant.first_chapter_number === chapter.chapter_number && (
+                          <div className="banner banner-info" style={{ marginBottom: 0, padding: '8px 10px', fontSize: '0.82rem' }}>
+                            <div>
+                              <strong>Visual Change:</strong>{' '}
+                              {activeVariant.metadata_json.transformationReason}
+                            </div>
+                          </div>
+                        )}
+
                       {ch.nameEtymologyAndMeaning && (
                         <div className="etymology-box">
                           <strong>Name Etymology &amp; Meaning:</strong>{' '}
@@ -446,13 +531,7 @@ export function ChapterView({
                         </div>
                       )}
 
-                      <AdditionalNamesSection
-                        additionalNames={
-                          ch.additionalNames?.length > 0
-                            ? ch.additionalNames
-                            : ent?.metadata_json?.additionalNames
-                        }
-                      />
+                      <AdditionalNamesSection additionalNames={knownNamesUpToHere} />
 
                       {ch.traitsAndCharacteristics?.length > 0 && (
                         <div className="traits-row">

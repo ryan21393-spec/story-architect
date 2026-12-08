@@ -76,14 +76,14 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
           additionalNames: {
             type: Type.ARRAY,
             description:
-              'Every additional name by which this character is known—carefully checking both the text (e.g. "styled X", "courtesy name X", "milk/childhood/boy name Y", "formerly Z", titles, epithets) and canonical literary tradition. Include courtesy names (字 zì), milk/baby names (乳名/小名), sobriquets/art names (号 hào), former names, and titles. Use [] ONLY if verified none exist.',
+              'Additional names known AS OF this chapter ONLY—such as courtesy names (字 zì, e.g. "styled X"), milk/baby names (乳名/小名), former names, or titles/epithets ALREADY held or mentioned by this chapter. Do NOT include future titles, offices, or ranks earned in later chapters (e.g. Prime Minister, King, Emperor before they hold that title).',
             items: {
               type: Type.OBJECT,
               properties: {
                 name: {
                   type: Type.STRING,
                   description:
-                    'The additional name, courtesy name, milk/baby name, sobriquet, former name, or title.',
+                    'The additional name, courtesy name, milk/baby name, sobriquet, former name, or currently held title.',
                 },
                 nameType: {
                   type: Type.STRING,
@@ -102,16 +102,28 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
           traitsAndCharacteristics: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
-            description: '3 to 6 concise personality, physical, or behavioral traits evidenced in the text.',
+            description:
+              '3 to 6 concise personality, physical, or behavioral traits evidenced ONLY up through this chapter (no future spoilers).',
           },
           chapterSynopsis: {
             type: Type.STRING,
-            description: 'What this character does, learns, or undergoes specifically in this chapter.',
+            description:
+              'What this character does, learns, or undergoes specifically in this chapter without referencing future events.',
+          },
+          hasVisualTransformation: {
+            type: Type.BOOLEAN,
+            description:
+              'Set to TRUE ONLY if the character undergoes a major, lasting physical or visual transformation IN THIS CHAPTER (e.g. loses an eye and wears an eyepatch, gains a permanent facial scar, ages significantly, dons imperial/monastic/new-faction attire). Otherwise FALSE.',
+          },
+          visualTransformationReason: {
+            type: Type.STRING,
+            description:
+              'If hasVisualTransformation is true, briefly explain the visual change occurring in this chapter (e.g., "Arrow wound blinds left eye; begins wearing an eyepatch"). Empty string if false.',
           },
           visualPrompt: {
             type: Type.STRING,
             description:
-              'Detailed character portrait prompt grounded in textual descriptions (or traditional canonical portrayal for well-known classic works), framed as painterly book art with no text.',
+              'Detailed character portrait prompt reflecting ONLY their appearance, attire, age, rank, and injuries AS OF THIS CHAPTER (do NOT include future scars, eyepatches, crowns, or offices not yet attained).',
           },
         },
         required: [
@@ -121,6 +133,8 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
           'additionalNames',
           'traitsAndCharacteristics',
           'chapterSynopsis',
+          'hasVisualTransformation',
+          'visualTransformationReason',
           'visualPrompt',
         ],
       },
@@ -231,6 +245,7 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
 function getAspectRatioForEntityType(entityType) {
   switch (entityType) {
     case 'character':
+    case 'character_variant':
       return '3:4';
     case 'item':
       return '1:1';
@@ -276,13 +291,17 @@ export function createGeminiService(config) {
       const systemInstruction = [
         'You are a master literary scholar, narrative architect, and art director.',
         'Analyze the provided chapter thoroughly and return strictly structured JSON adhering to the responseSchema.',
+        'Strict Point-in-Time (Anti-Spoiler) Rule:',
+        '- Treat ONLY the provided chapter text and rollingState (accumulated from earlier chapters) as known story facts.',
+        '- NEVER leak future titles, ranks, offices, fates, betrayals, or plot twists from later chapters of a known work. For example, do NOT call a character "Prime Minister", "King", "Emperor", or "traitor" before the chapter in which they actually attain or reveal that role.',
+        '- Visual prompts MUST depict the character strictly as they look IN THIS CHAPTER (current age, current clothing/station, current injuries). NEVER include future injuries, scars, eyepatches, crowns, or official regalia that have not yet occurred by this chapter.',
+        '- Only set hasVisualTransformation to true when a lasting physical or visual change actually happens in THIS chapter (e.g., an eye injury requiring an eyepatch, a permanent scar, a dramatic change of station/robes).',
         'Continuity & Name Rules:',
         '- Preserve exact canonical names from rollingState.seenCharacters, rollingState.establishedLocations, rollingState.establishedItems, rollingState.runningThemes, and rollingState.subplotColumns whenever an established entity, theme, or subplot recurs.',
         '- Check rollingState.characterAliases so that if a character is addressed by a courtesy name, milk name, title, or alias, you consolidate them under their existing canonicalName rather than creating a duplicate character.',
         '- Set characters[].isNew to true ONLY if the character does NOT appear in rollingState.seenCharacters (nor under any alias in rollingState.characterAliases).',
         '- Provide insightful cross-linguistic Name Etymology & Meaning (tracing roots across Chinese/Hanzi, Latin, Greek, Hebrew, Old English, French, Japanese, etc., as relevant, plus literary symbolism).',
-        '- For EVERY character, scan their introduction and dialogue carefully for additional names—especially phrases like "styled ...", "courtesy name ...", "whose style was ...", "childhood/milk/baby/pet/boy name ...", "formerly named ...", "also called ...", or titles/epithets. For Chinese literature and historical classics, capture every courtesy name (字 zì), milk/baby name (乳名/小名), former name, art name (号 hào), and title (for example: Liu Bei -> Xuande; Guan Yu -> Yunchang, Changsheng; Zhang Fei -> Yide; Cao Cao -> Mengde, Aman), using both textual cues and canonical knowledge. Analyze each additional name in additionalNames[] with full Hanzi/linguistic etymology and literary meaning.',
-        '- Craft evocative, consistent visual prompts suitable for classic fine-art book illustrations (no watermarks, no embedded typography). For recognizable published classics, combine textual cues with canonical period-accurate visual portrayals.',
+        '- For EVERY character, scan their introduction and dialogue carefully for additional names already established by this chapter—especially phrases like "styled ...", "courtesy name ...", "whose style was ...", "childhood/milk/baby/pet/boy name ...", "formerly named ...", "also called ...", or titles ALREADY held in this chapter. In Chinese literature, capture courtesy names (字 zì, e.g. Xuande, Yunchang, Yide, Mengde), childhood/milk names (乳名/小名, e.g. Aman), and former names (e.g. Changsheng) when introduced, WITHOUT adding titles earned in later chapters. Analyze each additional name in additionalNames[] with full Hanzi/linguistic etymology and literary meaning.',
         '- For plotGridUpdates, only include threads that genuinely advance in this chapter; reuse subplot column names rather than fragmenting one subplot into multiple columns.',
       ].join('\n');
 
@@ -347,7 +366,7 @@ export function createGeminiService(config) {
 
       const artDirection = [
         'Fine editorial book illustration, painterly gouache and warm oil texture, cinematic chiaroscuro lighting, rich archival color palette, museum-grade detail, strictly no text, no letters, no labels, no watermarks.',
-        entityType === 'character'
+        entityType === 'character' || entityType === 'character_variant'
           ? 'Compose as a well-framed bust or waist-up portrait with generous headroom above the character’s head, hair, or headwear so the entire face and top of the head fit comfortably inside the frame.'
           : '',
         title ? `Subject: ${title}.` : '',
