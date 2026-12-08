@@ -20,7 +20,11 @@ import { VisualCard } from '../components/VisualCard.jsx';
 import { AdditionalNamesSection } from '../components/AdditionalNamesSection.jsx';
 import { AnalysisRunnerBar } from '../components/AnalysisRunnerBar.jsx';
 import { MiniPlotGridModal } from '../components/MiniPlotGridModal.jsx';
-import { getChapterDisplayInfo, isPrologueTitle } from '../utils/chapterSplitter.js';
+import {
+  getChapterDisplayInfo,
+  isEpilogueTitle,
+  isPrologueTitle,
+} from '../utils/chapterSplitter.js';
 import { buildChapterAdditionalNames } from '../utils/additionalNames.js';
 
 function normalizeKey(value) {
@@ -80,6 +84,8 @@ export function ChapterView({
   const analysis = chapter?.analysis_json || null;
   const settingEntity = useMemo(() => {
     if (!chapter) return null;
+    const isPrologue = isPrologueTitle(chapter.title);
+    const isEpilogue = isEpilogueTitle(chapter.title);
     return (
       (entities || []).find(
         (e) =>
@@ -88,13 +94,20 @@ export function ChapterView({
             Number(chapter.chapter_number)
       ) ||
       entityMap.get(`setting::${normalizeKey(`Chapter ${chapter.chapter_number} Setting`)}`) ||
-      entityMap.get(`setting::${normalizeKey('Prologue Setting')}`) ||
+      (isPrologue
+        ? entityMap.get(`setting::${normalizeKey('Prologue Setting')}`)
+        : null) ||
+      (isEpilogue
+        ? entityMap.get(`setting::${normalizeKey('Epilogue Setting')}`)
+        : null) ||
       null
     );
   }, [chapter, entities, entityMap]);
 
   const plotSceneEntity = useMemo(() => {
     if (!chapter) return null;
+    const isPrologue = isPrologueTitle(chapter.title);
+    const isEpilogue = isEpilogueTitle(chapter.title);
     return (
       (entities || []).find(
         (e) =>
@@ -103,7 +116,12 @@ export function ChapterView({
             Number(chapter.chapter_number)
       ) ||
       entityMap.get(`plot_scene::${normalizeKey(`Chapter ${chapter.chapter_number} Plot Scene`)}`) ||
-      entityMap.get(`plot_scene::${normalizeKey('Prologue Plot Scene')}`) ||
+      (isPrologue
+        ? entityMap.get(`plot_scene::${normalizeKey('Prologue Plot Scene')}`)
+        : null) ||
+      (isEpilogue
+        ? entityMap.get(`plot_scene::${normalizeKey('Epilogue Plot Scene')}`)
+        : null) ||
       null
     );
   }, [chapter, entities, entityMap]);
@@ -416,6 +434,7 @@ export function ChapterView({
           {/* 1 & 2. Setting & Plot Lead Visual Cards */}
           <div className="chapter-lead-grid">
             <VisualCard
+              key={settingEntity?.id || `setting-${chapter.id}`}
               entity={settingEntity}
               title={displayInfo.isPrologue ? 'Prologue Summary & Setting' : 'Chapter Summary & Setting'}
               subtitle={analysis.summaryAndSetting?.timePeriod || 'Setting & Atmosphere'}
@@ -446,6 +465,7 @@ export function ChapterView({
             </VisualCard>
 
             <VisualCard
+              key={plotSceneEntity?.id || `plot-${chapter.id}`}
               entity={plotSceneEntity}
               title="Plot & Central Conflict"
               subtitle="Key narrative beats & turning point"
@@ -522,7 +542,7 @@ export function ChapterView({
 
                   return (
                     <VisualCard
-                      key={ch.canonicalName}
+                      key={activeEntity?.id || `${chapter.id}-${ch.canonicalName}`}
                       entity={activeEntity}
                       title={ch.canonicalName}
                       subtitle={
@@ -601,7 +621,7 @@ export function ChapterView({
                   );
                   return (
                     <VisualCard
-                      key={loc.name}
+                      key={ent?.id || `${chapter.id}-${loc.name}`}
                       entity={ent}
                       title={loc.name}
                       subtitle={
@@ -643,7 +663,7 @@ export function ChapterView({
                   );
                   return (
                     <VisualCard
-                      key={item.name}
+                      key={ent?.id || `${chapter.id}-${item.name}`}
                       entity={ent}
                       title={item.name}
                       subtitle={

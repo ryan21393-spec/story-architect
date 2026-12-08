@@ -162,7 +162,7 @@ export function EntityIndexView({
 
             return (
               <VisualCard
-                key={entity.id}
+                key={displayedEntity.id}
                 entity={displayedEntity}
                 title={entity.name}
                 subtitle={`${

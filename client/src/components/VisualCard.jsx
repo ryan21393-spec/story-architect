@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -27,12 +27,18 @@ export function VisualCard({
   onUploadImage,
   onToggleImageLock,
 }) {
+  const canonicalPrompt = visualPrompt || entity?.visual_prompt || '';
   const [promptOpen, setPromptOpen] = useState(false);
-  const [draftPrompt, setDraftPrompt] = useState(visualPrompt || entity?.visual_prompt || '');
+  const [draftPrompt, setDraftPrompt] = useState(canonicalPrompt);
   const [localError, setLocalError] = useState('');
   const fileInputRef = useRef(null);
 
-  const effectivePrompt = draftPrompt || visualPrompt || entity?.visual_prompt || '';
+  useEffect(() => {
+    setDraftPrompt(canonicalPrompt);
+    setLocalError('');
+  }, [entity?.id, canonicalPrompt]);
+
+  const effectivePrompt = draftPrompt || canonicalPrompt;
   const imageUrl = entity?.image_url || null;
   const isCustom = Boolean(entity?.is_custom_image);
   const isLocked = Boolean(entity?.metadata_json?.imageLocked);
