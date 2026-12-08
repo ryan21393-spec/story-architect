@@ -726,6 +726,27 @@
   border: 1px solid #e7d2a8;
 }
 
+.additional-name-status {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+}
+
+.additional-name-status.status-current {
+  background: var(--accent-emerald-soft);
+  color: var(--accent-emerald);
+  border: 1px solid #bfd9d0;
+}
+
+.additional-name-status.status-former {
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+  border: 1px solid var(--border-subtle);
+}
+
 .additional-name-etymology {
   font-size: 0.82rem;
   color: var(--ink-secondary);

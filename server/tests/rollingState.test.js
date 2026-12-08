@@ -526,3 +526,102 @@ test('reconcileChapterAnalysis discards legacy undated additionalNames entries i
   assert.deepEqual(normalizedNames, ['Mengde']);
 });
 
+test('reconcileChapterAnalysis preserves isTitleOrRank, chronologicalOrder, and formerFromChapter across chapters', () => {
+  const ch1 = reconcileChapterAnalysis({
+    previousRollingState: undefined,
+    existingEntities: [],
+    chapterNumber: 1,
+    chapterTitle: 'The Beginning',
+    rawAnalysis: {
+      summaryAndSetting: {
+        chapterSummary: 'Hero holds a minor post.',
+        timePeriod: 'Year 1',
+        atmosphere: 'Calm',
+        backdrop: 'Capital',
+        visualPrompt: 'Capital gate',
+      },
+      plotAndConflict: {
+        keyEvents: ['Appointed magistrate.'],
+        centralConflict: 'Unrest.',
+        visualPrompt: 'Gate guard',
+      },
+      characters: [
+        {
+          canonicalName: 'Liu Bei',
+          isNew: true,
+          nameEtymologyAndMeaning: 'Han descent',
+          additionalNames: [
+            { name: 'Xuande', nameType: 'Courtesy Name (字)', isTitleOrRank: false, titleStatusInChapter: '', etymologyAndMeaning: 'Virtue' },
+            { name: 'Magistrate of Anxi', nameType: 'Title / Rank', isTitleOrRank: true, titleStatusInChapter: 'current', etymologyAndMeaning: 'Local post' },
+          ],
+          traitsAndCharacteristics: ['Righteous'],
+          chapterSynopsis: 'Serves in Anxi.',
+          visualPrompt: 'Young magistrate',
+        },
+      ],
+      importantLocations: [],
+      importantItems: [],
+      runningThemes: [],
+      plotGridUpdates: [],
+    },
+  });
+
+  const dbEntities = ch1.entityUpserts.map((ent, idx) => ({ id: `ent-${idx}`, ...ent }));
+
+  const ch4 = reconcileChapterAnalysis({
+    previousRollingState: ch1.nextRollingState,
+    existingEntities: dbEntities,
+    chapterNumber: 4,
+    chapterTitle: 'Promotion',
+    rawAnalysis: {
+      summaryAndSetting: {
+        chapterSummary: 'Hero resigns Anxi and becomes Governor.',
+        timePeriod: 'Year 4',
+        atmosphere: 'Triumphant',
+        backdrop: 'Pingyuan',
+        visualPrompt: 'Governor hall',
+      },
+      plotAndConflict: {
+        keyEvents: ['Resigns Anxi, becomes Governor.'],
+        centralConflict: 'Defense of the province.',
+        visualPrompt: 'City walls',
+      },
+      characters: [
+        {
+          canonicalName: 'Liu Bei',
+          isNew: false,
+          nameEtymologyAndMeaning: 'Han descent',
+          additionalNames: [
+            { name: 'Magistrate of Anxi', nameType: 'Title / Rank', isTitleOrRank: true, titleStatusInChapter: 'former', etymologyAndMeaning: 'Local post' },
+            { name: 'Governor of Yuzhou', nameType: 'Title / Rank', isTitleOrRank: true, titleStatusInChapter: 'current', etymologyAndMeaning: 'Provincial post' },
+          ],
+          traitsAndCharacteristics: ['Benevolent'],
+          chapterSynopsis: 'Governs province.',
+          visualPrompt: 'Provincial governor',
+        },
+      ],
+      importantLocations: [],
+      importantItems: [],
+      runningThemes: [],
+      plotGridUpdates: [],
+    },
+  });
+
+  const liuBeiUpsert = ch4.entityUpserts.find(
+    (e) => e.entity_type === 'character' && e.name === 'Liu Bei'
+  );
+  assert.ok(liuBeiUpsert);
+  const metaNames = liuBeiUpsert.metadata_json.additionalNames;
+  assert.deepEqual(
+    metaNames.map((n) => n.name),
+    ['Xuande', 'Magistrate of Anxi', 'Governor of Yuzhou']
+  );
+  assert.equal(metaNames[0].isTitleOrRank, false);
+  assert.equal(metaNames[1].isTitleOrRank, true);
+  assert.equal(metaNames[1].firstChapterNumber, 1);
+  assert.equal(metaNames[1].formerFromChapter, 4);
+  assert.equal(metaNames[2].firstChapterNumber, 4);
+  assert.equal(metaNames[2].formerFromChapter, undefined);
+});
+
+

@@ -1,5 +1,8 @@
-export function AdditionalNamesSection({ additionalNames }) {
-  const names = Array.isArray(additionalNames) ? additionalNames : [];
+import { formatAdditionalNamesForChapter } from '../utils/additionalNames.js';
+
+export function AdditionalNamesSection({ additionalNames, viewChapterNumber = null }) {
+  const rawNames = Array.isArray(additionalNames) ? additionalNames : [];
+  const names = formatAdditionalNamesForChapter(rawNames, viewChapterNumber);
 
   return (
     <div className="additional-names-section">
@@ -12,6 +15,12 @@ export function AdditionalNamesSection({ additionalNames }) {
             <div key={`${entry.name}-${idx}`} className="additional-name-item">
               <div className="additional-name-header">
                 <span className="additional-name-value">{entry.name}</span>
+                {entry.titleStatus === 'current' && (
+                  <span className="additional-name-status status-current">Current</span>
+                )}
+                {entry.titleStatus === 'former' && (
+                  <span className="additional-name-status status-former">Former</span>
+                )}
                 {entry.nameType && (
                   <span className="additional-name-type">{entry.nameType}</span>
                 )}

@@ -72,10 +72,24 @@ function buildCanonicalMap(list) {
   return map;
 }
 
+function isTitleNameType(nameType) {
+  const value = cleanLabel(nameType);
+  if (!value) return false;
+  if (
+    /courtesy|milk|baby|pet|childhood|sobriquet|art name|pen name|former\s*\/\s*original\s*name|original name|given name|alias\s*\/\s*nickname|nickname/i.test(
+      value
+    )
+  ) {
+    return false;
+  }
+  return /title|rank|office|position|post|station|lordship|noble|royal|military/i.test(value);
+}
+
 function mergeAdditionalNames(existingList = [], incomingList = [], chapterNumber = 1) {
   const byKey = new Map();
 
-  for (const entry of existingList || []) {
+  for (let i = 0; i < (existingList || []).length; i += 1) {
+    const entry = existingList[i];
     const name = cleanLabel(entry?.name);
     if (!name) continue;
     const entryChapter = Number(entry?.firstChapterNumber);
@@ -84,15 +98,29 @@ function mergeAdditionalNames(existingList = [], incomingList = [], chapterNumbe
       continue;
     }
     const key = normalizeKey(name);
+    const existingFormer = Number(entry?.formerFromChapter);
+    const prevIsTitle =
+      typeof entry?.isTitleOrRank === 'boolean'
+        ? entry.isTitleOrRank
+        : isTitleNameType(entry?.nameType);
+
     byKey.set(key, {
       name,
       nameType: cleanLabel(entry?.nameType || 'Alias'),
+      isTitleOrRank: prevIsTitle,
       etymologyAndMeaning: cleanLabel(entry?.etymologyAndMeaning || ''),
       firstChapterNumber: entryChapter,
+      chronologicalOrder: Number.isFinite(Number(entry?.chronologicalOrder))
+        ? Number(entry.chronologicalOrder)
+        : i,
+      ...(Number.isFinite(existingFormer) && existingFormer > 0 && existingFormer !== chapterNumber
+        ? { formerFromChapter: existingFormer }
+        : {}),
     });
   }
 
-  for (const entry of incomingList || []) {
+  for (let i = 0; i < (incomingList || []).length; i += 1) {
+    const entry = incomingList[i];
     const name = cleanLabel(entry?.name);
     if (!name) continue;
     const key = normalizeKey(name);
@@ -102,16 +130,38 @@ function mergeAdditionalNames(existingList = [], incomingList = [], chapterNumbe
     const firstChapterNumber = prev?.firstChapterNumber
       ? Math.min(prev.firstChapterNumber, chapterNumber)
       : chapterNumber;
+    const isTitleOrRank =
+      typeof prev?.isTitleOrRank === 'boolean'
+        ? prev.isTitleOrRank
+        : typeof entry?.isTitleOrRank === 'boolean'
+          ? entry.isTitleOrRank
+          : isTitleNameType(nextType);
+    const statusInCh = cleanLabel(entry?.titleStatusInChapter || '').toLowerCase();
+    const incomingFormerFc =
+      isTitleOrRank && statusInCh === 'former' ? chapterNumber : undefined;
+    const formerFromChapter =
+      prev?.formerFromChapter && incomingFormerFc
+        ? Math.min(prev.formerFromChapter, incomingFormerFc)
+        : prev?.formerFromChapter ?? incomingFormerFc;
+
     byKey.set(key, {
       name: prev?.name || name,
       nameType: nextType,
+      isTitleOrRank,
       etymologyAndMeaning: nextEtym,
       firstChapterNumber,
+      chronologicalOrder: Number.isFinite(Number(prev?.chronologicalOrder))
+        ? Number(prev.chronologicalOrder)
+        : i,
+      ...(formerFromChapter ? { formerFromChapter } : {}),
     });
   }
 
   return Array.from(byKey.values()).sort(
-    (a, b) => (a.firstChapterNumber || 1) - (b.firstChapterNumber || 1)
+    (a, b) =>
+      Number(Boolean(a.isTitleOrRank)) - Number(Boolean(b.isTitleOrRank)) ||
+      (a.firstChapterNumber || 1) - (b.firstChapterNumber || 1) ||
+      (a.chronologicalOrder || 0) - (b.chronologicalOrder || 0)
   );
 }
 
@@ -357,6 +407,10 @@ export function reconcileChapterAnalysis({
       .map((item) => ({
         name: cleanLabel(item?.name),
         nameType: cleanLabel(item?.nameType || 'Alias'),
+        ...(typeof item?.isTitleOrRank === 'boolean' ? { isTitleOrRank: item.isTitleOrRank } : {}),
+        ...(item?.titleStatusInChapter
+          ? { titleStatusInChapter: cleanLabel(item.titleStatusInChapter) }
+          : {}),
         etymologyAndMeaning: cleanLabel(item?.etymologyAndMeaning || ''),
       }))
       .filter((item) => item.name && normalizeKey(item.name) !== key);

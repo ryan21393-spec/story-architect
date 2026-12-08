@@ -21,6 +21,7 @@ import { AdditionalNamesSection } from '../components/AdditionalNamesSection.jsx
 import { AnalysisRunnerBar } from '../components/AnalysisRunnerBar.jsx';
 import { MiniPlotGridModal } from '../components/MiniPlotGridModal.jsx';
 import { getChapterDisplayInfo, isPrologueTitle } from '../utils/chapterSplitter.js';
+import { buildChapterAdditionalNames } from '../utils/additionalNames.js';
 
 function normalizeKey(value) {
   return String(value || '')
@@ -483,25 +484,17 @@ export function ChapterView({
                       : `Ch. ${activeVariant.first_chapter_number}+ Look`
                     : '';
 
-                  // Combine chapter's additionalNames with prior-chapter names that have an explicit
-                  // firstChapterNumber <= current chapter so future titles NEVER leak onto earlier chapters.
-                  const priorKnownNames = (
-                    Array.isArray(baseEntity?.metadata_json?.additionalNames)
+                  // Combine chapter's additionalNames with prior-chapter names (<= current chapter),
+                  // order titles chronologically, and tag each title as Former or Current.
+                  const knownNamesUpToHere = buildChapterAdditionalNames({
+                    baseAdditionalNames: Array.isArray(baseEntity?.metadata_json?.additionalNames)
                       ? baseEntity.metadata_json.additionalNames
-                      : []
-                  ).filter((entry) => {
-                    const fc = Number(entry?.firstChapterNumber);
-                    return Number.isFinite(fc) && fc > 0 && fc <= Number(chapter.chapter_number);
+                      : [],
+                    chapterAdditionalNames: Array.isArray(ch.additionalNames)
+                      ? ch.additionalNames
+                      : [],
+                    viewChapterNumber: chapter.chapter_number,
                   });
-                  const chapterNames = Array.isArray(ch.additionalNames) ? ch.additionalNames : [];
-                  const combinedNamesMap = new Map();
-                  for (const item of [...priorKnownNames, ...chapterNames]) {
-                    const k = normalizeKey(item?.name);
-                    if (k && !combinedNamesMap.has(k)) {
-                      combinedNamesMap.set(k, item);
-                    }
-                  }
-                  const knownNamesUpToHere = Array.from(combinedNamesMap.values());
 
                   const debutCh = baseEntity
                     ? chapters.find((c) => c.chapter_number === baseEntity.first_chapter_number)
@@ -549,7 +542,10 @@ export function ChapterView({
                         </div>
                       )}
 
-                      <AdditionalNamesSection additionalNames={knownNamesUpToHere} />
+                      <AdditionalNamesSection
+                        additionalNames={knownNamesUpToHere}
+                        viewChapterNumber={chapter.chapter_number}
+                      />
 
                       {ch.traitsAndCharacteristics?.length > 0 && (
                         <div className="traits-row">

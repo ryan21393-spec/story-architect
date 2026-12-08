@@ -76,19 +76,29 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
           additionalNames: {
             type: Type.ARRAY,
             description:
-              'Additional names known AS OF this chapter ONLY—such as courtesy names (字 zì, e.g. "styled X"), milk/baby names (乳名/小名), former names, or titles/epithets ALREADY held or mentioned by this chapter. Do NOT include future titles, offices, or ranks earned in later chapters (e.g. Prime Minister, King, Emperor before they hold that title).',
+              'Additional names known AS OF this chapter ONLY—courtesy names (字 zì), milk/baby names (乳名/小名), former personal names, or formal titles/ranks/offices ALREADY held or mentioned by this chapter. List titles in chronological order held/awarded, with the character’s current rank/title LAST. Do NOT include future titles earned in later chapters.',
             items: {
               type: Type.OBJECT,
               properties: {
                 name: {
                   type: Type.STRING,
                   description:
-                    'The additional name, courtesy name, milk/baby name, sobriquet, former name, or currently held title.',
+                    'The additional name, courtesy name, milk/baby name, sobriquet, former name, or title/rank held up through this chapter.',
                 },
                 nameType: {
                   type: Type.STRING,
                   description:
-                    'Exact category such as "Courtesy Name (字)", "Milk / Baby Name (乳名)", "Former / Original Name", "Sobriquet / Art Name (号)", "Title / Epithet", or "Alias / Nickname".',
+                    'Exact category such as "Courtesy Name (字)", "Milk / Baby Name (乳名)", "Former / Original Name", "Sobriquet / Art Name (号)", "Title / Rank", "Epithet / Honorific", or "Alias / Nickname".',
+                },
+                isTitleOrRank: {
+                  type: Type.BOOLEAN,
+                  description:
+                    'TRUE if this entry is a formal title, military rank, official post, or noble station (e.g. "Cavalry Commander", "General Who Guards the East", "Prime Minister", "Duke"). FALSE for personal names such as courtesy names (字), milk/baby names (乳名), sobriquets, or nicknames.',
+                },
+                titleStatusInChapter: {
+                  type: Type.STRING,
+                  description:
+                    'If isTitleOrRank is TRUE, set to "former" if this title was already superseded, resigned, or past as of this chapter, or "current" if actively held by the end of this chapter. Set to "" if isTitleOrRank is FALSE.',
                 },
                 etymologyAndMeaning: {
                   type: Type.STRING,
@@ -96,7 +106,7 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
                     'Full cross-linguistic etymology, character roots (e.g. Hanzi characters and literal meanings), and literary symbolism of this additional name—analyzed with the same scholarly depth as the primary name.',
                 },
               },
-              required: ['name', 'nameType', 'etymologyAndMeaning'],
+              required: ['name', 'nameType', 'isTitleOrRank', 'titleStatusInChapter', 'etymologyAndMeaning'],
             },
           },
           traitsAndCharacteristics: {
@@ -324,6 +334,7 @@ export function createGeminiService(config) {
         '- Set characters[].isNew to true ONLY if the character does NOT appear in rollingState.seenCharacters (nor under any alias in rollingState.characterAliases).',
         '- Provide insightful cross-linguistic Name Etymology & Meaning (tracing roots across Chinese/Hanzi, Latin, Greek, Hebrew, Old English, French, Japanese, etc., as relevant, plus literary symbolism).',
         '- For EVERY character, scan their introduction and dialogue carefully for additional names already established by this chapter—especially phrases like "styled ...", "courtesy name ...", "whose style was ...", "childhood/milk/baby/pet/boy name ...", "formerly named ...", "also called ...", or titles ALREADY held in this chapter. In Chinese literature, capture courtesy names (字 zì, e.g. Xuande, Yunchang, Yide, Mengde), childhood/milk names (乳名/小名, e.g. Aman), and former names (e.g. Changsheng) when introduced, WITHOUT adding titles earned in later chapters. Analyze each additional name in additionalNames[] with full Hanzi/linguistic etymology and literary meaning.',
+        '- For titles, ranks, and official posts in additionalNames[], set isTitleOrRank=true, set titleStatusInChapter to "former" if superseded/resigned by this chapter or "current" if still held at the end of this chapter, and order titles chronologically by when they were held/awarded with the current rank or title LAST.',
         'Plot Grid & Subplot Tracking Rules:',
         '- Actively identify and track ALL distinct narrative subplots, character arcs, political/military campaigns, romances, rivalries, and intrigues across the book—do NOT collapse everything into only 1 or 2 subplots.',
         '- In epic, ensemble, or multi-arc books, expect 4 to 10+ distinct subplot columns to emerge naturally across chapters (e.g., specific brotherhoods, rebellions, faction campaigns, court intrigues, romances, or major personal arcs); whenever a chapter introduces or advances such a thread alongside the Main Plot, give it its own subplot column.',
