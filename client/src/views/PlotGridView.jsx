@@ -1,5 +1,14 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, Download, FileSpreadsheet, FileText, Grid3X3, X } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  FileSpreadsheet,
+  FileText,
+  Grid3X3,
+  Loader2,
+  Search,
+  X,
+} from 'lucide-react';
 import {
   buildPlotGridMatrix,
   plotGridToCsv,
@@ -19,8 +28,10 @@ export function PlotGridView({
   chapters,
   plotGridCells,
   onJumpToChapterId,
+  onScanPlotCell,
 }) {
   const [selectedCell, setSelectedCell] = useState(null);
+  const [scanModal, setScanModal] = useState(null);
 
   const subplotColumns = book?.rolling_state?.subplotColumns || ['Main Plot'];
 
@@ -43,6 +54,74 @@ export function PlotGridView({
     );
   };
 
+  const openScanPrompt = (row, cell) => {
+    if (!onScanPlotCell) return;
+    setScanModal({
+      chapterId: row.chapterId,
+      chapterNumber: row.chapterNumber,
+      chapterTitle: row.chapterTitle,
+      badgeLabel: row.displayInfo.badgeLabel,
+      dropdownLabel: row.displayInfo.dropdownLabel,
+      columnName: cell.columnName,
+      isMainPlot: cell.isMainPlot,
+      status: 'confirm',
+      rationale: '',
+      errorMessage: '',
+    });
+  };
+
+  const handleConfirmScan = async () => {
+    if (!scanModal || !onScanPlotCell || scanModal.status === 'scanning') return;
+    const target = scanModal;
+    setScanModal((prev) =>
+      prev ? { ...prev, status: 'scanning', errorMessage: '', rationale: '' } : null
+    );
+
+    try {
+      const result = await onScanPlotCell({
+        chapterId: target.chapterId,
+        plotColumnName: target.columnName,
+      });
+
+      if (result?.found && result?.summary) {
+        setScanModal(null);
+        setSelectedCell({
+          chapterId: target.chapterId,
+          chapterNumber: target.chapterNumber,
+          chapterTitle: target.chapterTitle,
+          badgeLabel: target.badgeLabel,
+          dropdownLabel: target.dropdownLabel,
+          columnName: result.cell?.plot_column_name || target.columnName,
+          isMainPlot: target.isMainPlot,
+          summary: result.summary,
+          justScanned: true,
+        });
+      } else {
+        setScanModal((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'not-found',
+                rationale:
+                  result?.rationale ||
+                  `Nothing related to "${target.columnName}" occurred in ${target.badgeLabel}.`,
+              }
+            : null
+        );
+      }
+    } catch (err) {
+      setScanModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'error',
+              errorMessage: err?.message || 'Could not scan chapter for this plot thread.',
+            }
+          : null
+      );
+    }
+  };
+
   return (
     <section>
       <header className="page-header">
@@ -51,8 +130,8 @@ export function PlotGridView({
           <h1>Plot Grid</h1>
           <p className="page-subtitle">
             Track how the <strong>Main Plot</strong> and every <strong>Running Subplot</strong>{' '}
-            advance chapter by chapter. Click any cell to inspect full beat details or jump straight
-            to that chapter.
+            advance chapter by chapter. Click any filled cell to inspect beat details, or click any
+            empty <strong>—</strong> cell to scan that chapter for events in that thread.
           </p>
         </div>
 
@@ -152,8 +231,23 @@ export function PlotGridView({
                         </button>
                       </td>
                     ) : (
-                      <td key={cell.columnName} className="inactive-cell" aria-label="Inactive">
-                        —
+                      <td
+                        key={cell.columnName}
+                        className="inactive-cell"
+                        onClick={() => openScanPrompt(row, cell)}
+                      >
+                        <button
+                          type="button"
+                          className="plot-grid-empty-btn"
+                          aria-label={`Scan ${row.displayInfo.badgeLabel} for ${cell.columnName}`}
+                          title={`Scan ${row.displayInfo.badgeLabel} for "${cell.columnName}"`}
+                        >
+                          <span className="dash-label">—</span>
+                          <span className="scan-hint-label">
+                            <Search size={12} />
+                            Scan
+                          </span>
+                        </button>
                       </td>
                     )
                   )}
@@ -197,6 +291,15 @@ export function PlotGridView({
             </div>
 
             <div className="modal-body">
+              {selectedCell.justScanned && (
+                <div
+                  className="banner banner-info"
+                  style={{ marginBottom: 12, padding: '8px 12px', fontSize: '0.86rem' }}
+                >
+                  <CheckCircle2 size={16} />
+                  <span>Found thread activity and added it to the Plot Grid.</span>
+                </div>
+              )}
               <p style={{ fontSize: '1rem', lineHeight: 1.7, color: 'var(--ink-primary)' }}>
                 {selectedCell.summary}
               </p>
@@ -226,6 +329,172 @@ export function PlotGridView({
           </div>
         </div>
       )}
+
+      {scanModal && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="plot-scan-modal-title"
+          onClick={() => {
+            if (scanModal.status !== 'scanning') setScanModal(null);
+          }}
+        >
+          <div className="modal-dialog modal-narrow" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <div style={{ marginBottom: 6 }}>
+                  <span
+                    className={`badge ${
+                      scanModal.isMainPlot ? 'badge-main-plot' : 'badge-neutral'
+                    }`}
+                  >
+                    {scanModal.columnName}
+                  </span>
+                </div>
+                <h2 id="plot-scan-modal-title">{scanModal.dropdownLabel}</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={scanModal.status === 'scanning'}
+                onClick={() => setScanModal(null)}
+                aria-label="Close scan dialog"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="modal-body">
+              {scanModal.status === 'confirm' && (
+                <p style={{ fontSize: '0.96rem', lineHeight: 1.65, color: 'var(--ink-primary)' }}>
+                  Nothing is currently recorded under{' '}
+                  <strong>“{scanModal.columnName}”</strong> for{' '}
+                  <strong>{scanModal.badgeLabel}</strong>. Would you like to scan the chapter text
+                  to see if anything happened in this plot thread?
+                </p>
+              )}
+
+              {scanModal.status === 'scanning' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 12,
+                    padding: '10px 0',
+                    color: 'var(--ink-primary)',
+                  }}
+                >
+                  <Loader2 size={20} className="spin" style={{ color: 'var(--accent-primary)' }} />
+                  <span>
+                    Scanning <strong>{scanModal.badgeLabel}</strong> for{' '}
+                    <strong>“{scanModal.columnName}”</strong>…
+                  </span>
+                </div>
+              )}
+
+              {scanModal.status === 'not-found' && (
+                <div>
+                  <p
+                    style={{
+                      fontSize: '0.96rem',
+                      fontWeight: 600,
+                      color: 'var(--ink-primary)',
+                      marginBottom: 8,
+                    }}
+                  >
+                    No activity found for “{scanModal.columnName}” in {scanModal.badgeLabel}.
+                  </p>
+                  {scanModal.rationale && (
+                    <p style={{ fontSize: '0.9rem', lineHeight: 1.6, color: 'var(--ink-secondary)' }}>
+                      {scanModal.rationale}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {scanModal.status === 'error' && (
+                <div className="banner banner-error" role="alert">
+                  <span>{scanModal.errorMessage}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="modal-footer">
+              {scanModal.status === 'confirm' && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setScanModal(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    id="confirm-scan-plot-cell-btn"
+                    className="btn btn-primary btn-sm"
+                    onClick={handleConfirmScan}
+                  >
+                    <Search size={14} />
+                    Scan {scanModal.badgeLabel}
+                  </button>
+                </>
+              )}
+
+              {scanModal.status === 'scanning' && (
+                <button type="button" className="btn btn-secondary btn-sm" disabled>
+                  Scanning…
+                </button>
+              )}
+
+              {scanModal.status === 'not-found' && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setScanModal(null)}
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      const id = scanModal.chapterId;
+                      setScanModal(null);
+                      onJumpToChapterId(id);
+                    }}
+                  >
+                    Jump to {scanModal.badgeLabel}
+                    <ArrowRight size={15} />
+                  </button>
+                </>
+              )}
+
+              {scanModal.status === 'error' && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setScanModal(null)}
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={handleConfirmScan}
+                  >
+                    Retry Scan
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
+

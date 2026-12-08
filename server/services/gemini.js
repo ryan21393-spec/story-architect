@@ -209,14 +209,14 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
     plotGridUpdates: {
       type: Type.ARRAY,
       description:
-        'Plot threads advanced in this chapter. Always include Main Plot if it advances, plus any active Running Subplots.',
+        'All plot threads initiated or advanced in this chapter (Main Plot plus every distinct Running Subplot, character arc, faction plot, or intrigue). An event that belongs to both Main Plot and a specific subplot MUST appear in BOTH columns.',
       items: {
         type: Type.OBJECT,
         properties: {
           plotColumnName: {
             type: Type.STRING,
             description:
-              'Plot thread name. Use "Main Plot" for the primary storyline, or reuse an existing subplot name from rollingState.subplotColumns (or coin a concise new subplot column name if a distinct subplot begins).',
+              'Plot thread name. Use "Main Plot" for the primary storyline, reuse an existing subplot name from rollingState.subplotColumns when continuing an established thread, OR coin a concise subplot column name whenever a distinct subplot, character arc, or intrigue starts or advances.',
           },
           isMainPlot: {
             type: Type.BOOLEAN,
@@ -224,7 +224,7 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
           },
           summary: {
             type: Type.STRING,
-            description: 'Crisp 1-2 sentence summary of how this specific plotline advanced in this chapter.',
+            description: 'Crisp 1-2 sentence summary of how this specific plotline begins or advances in this chapter.',
           },
         },
         required: ['plotColumnName', 'isMainPlot', 'summary'],
@@ -240,6 +240,28 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
     'runningThemes',
     'plotGridUpdates',
   ],
+};
+
+export const PLOT_THREAD_SCAN_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    hasActivity: {
+      type: Type.BOOLEAN,
+      description:
+        'TRUE if anything in this chapter initiates, advances, foreshadows, or meaningfully involves the specified plot thread (even if that event also belongs to the Main Plot). FALSE if the plot thread does not appear in this chapter.',
+    },
+    summary: {
+      type: Type.STRING,
+      description:
+        'If hasActivity is true, a crisp 1-3 sentence point-in-time summary of what occurs for this specific plot thread in this chapter (no future spoilers). Empty string if hasActivity is false.',
+    },
+    rationale: {
+      type: Type.STRING,
+      description:
+        'One-sentence explanation of why this chapter does or does not relate to the requested plot thread.',
+    },
+  },
+  required: ['hasActivity', 'summary', 'rationale'],
 };
 
 function getAspectRatioForEntityType(entityType) {
@@ -302,7 +324,10 @@ export function createGeminiService(config) {
         '- Set characters[].isNew to true ONLY if the character does NOT appear in rollingState.seenCharacters (nor under any alias in rollingState.characterAliases).',
         '- Provide insightful cross-linguistic Name Etymology & Meaning (tracing roots across Chinese/Hanzi, Latin, Greek, Hebrew, Old English, French, Japanese, etc., as relevant, plus literary symbolism).',
         '- For EVERY character, scan their introduction and dialogue carefully for additional names already established by this chapter—especially phrases like "styled ...", "courtesy name ...", "whose style was ...", "childhood/milk/baby/pet/boy name ...", "formerly named ...", "also called ...", or titles ALREADY held in this chapter. In Chinese literature, capture courtesy names (字 zì, e.g. Xuande, Yunchang, Yide, Mengde), childhood/milk names (乳名/小名, e.g. Aman), and former names (e.g. Changsheng) when introduced, WITHOUT adding titles earned in later chapters. Analyze each additional name in additionalNames[] with full Hanzi/linguistic etymology and literary meaning.',
-        '- For plotGridUpdates, only include threads that genuinely advance in this chapter; reuse subplot column names rather than fragmenting one subplot into multiple columns.',
+        'Plot Grid & Subplot Tracking Rules:',
+        '- Actively identify and track ALL distinct narrative subplots, character arcs, political/military campaigns, romances, rivalries, and intrigues across the book—do NOT collapse everything into only 1 or 2 subplots.',
+        '- Reuse exact subplot column names from rollingState.subplotColumns whenever an established subplot continues, rather than creating duplicate/renamed columns for the same thread.',
+        '- CRITICAL OVERLAP RULE: When a pivotal event simultaneously advances the Main Plot AND initiates or advances a specific subplot (for example, an oath of brotherhood advancing both "Main Plot" and "The Sworn Brotherhood"), record entries in BOTH columns—never skip a subplot column just because the event already appears under "Main Plot".',
       ].join('\n');
 
       const normalizedTitle = String(chapterTitle || '').trim();
@@ -355,6 +380,82 @@ export function createGeminiService(config) {
       try {
         return JSON.parse(rawText);
       } catch (parseErr) {
+        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+        return JSON.parse(cleaned);
+      }
+    },
+
+    async scanChapterForPlotThread({
+      bookTitle,
+      author,
+      chapterNumber,
+      chapterTitle,
+      chapterText,
+      plotColumnName,
+      isMainPlot = false,
+      existingThreadExamples = [],
+    }) {
+      const client = requireAi();
+
+      const systemInstruction = [
+        'You are a master literary scholar conducting a targeted plot-thread audit on a single chapter.',
+        'Determine whether anything in the provided chapter text initiates, advances, foreshadows, or meaningfully relates to the specified Plot Grid column.',
+        'Rules:',
+        '- Base your judgment STRICTLY on the provided chapter text (Anti-Spoiler Rule: never pull events from other chapters).',
+        '- An event can belong to BOTH the Main Plot and a specific subplot. Never mark hasActivity as false just because the event is already covered under Main Plot or another thread—if this chapter has a meaningful beat, oath, introduction, or seed for the target plot thread, set hasActivity to true and summarize what happened in this chapter for this thread.',
+        '- If the plot thread genuinely does not appear and is not advanced in this chapter, set hasActivity to false, summary to "", and briefly explain why in rationale.',
+      ].join('\n');
+
+      const examplesBlock =
+        Array.isArray(existingThreadExamples) && existingThreadExamples.length > 0
+          ? [
+              `How "${plotColumnName}" has appeared in other chapters (for context on what this column tracks):`,
+              ...existingThreadExamples
+                .slice(0, 6)
+                .map((ex) => `- Ch. ${ex.chapter_number}: ${ex.summary}`),
+              '',
+            ].join('\n')
+          : '';
+
+      const prompt = [
+        `Book Title: ${bookTitle || 'Untitled Work'}`,
+        `Author: ${author || 'Unknown Author'}`,
+        `Chapter Number: ${chapterNumber}`,
+        `Chapter Title: ${chapterTitle || `Chapter ${chapterNumber}`}`,
+        `Target Plot Grid Column: "${plotColumnName}" (${isMainPlot ? 'Main Plot' : 'Running Subplot'})`,
+        '',
+        examplesBlock,
+        '--- BEGIN CHAPTER TEXT ---',
+        chapterText,
+        '--- END CHAPTER TEXT ---',
+      ].join('\n');
+
+      const generateConfig = {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: PLOT_THREAD_SCAN_SCHEMA,
+      };
+
+      if (/^gemini-3/i.test(config.geminiTextModel)) {
+        generateConfig.thinkingConfig = {
+          thinkingLevel: ThinkingLevel.MEDIUM,
+        };
+      }
+
+      const response = await client.models.generateContent({
+        model: config.geminiTextModel,
+        contents: prompt,
+        config: generateConfig,
+      });
+
+      const rawText = response?.text;
+      if (!rawText) {
+        throw new Error('Gemini returned an empty response while scanning the chapter.');
+      }
+
+      try {
+        return JSON.parse(rawText);
+      } catch {
         const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
         return JSON.parse(cleaned);
       }

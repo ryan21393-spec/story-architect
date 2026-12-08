@@ -93,6 +93,13 @@ export const api = {
     });
   },
 
+  scanPlotGridCell({ bookId, chapterId, plotColumnName }) {
+    return requestJson('/api/analyze-chapter/plot-cell', {
+      method: 'POST',
+      body: JSON.stringify({ bookId, chapterId, plotColumnName }),
+    });
+  },
+
   generateImage({ entityId, visualPrompt }) {
     return requestJson('/api/generate-image', {
       method: 'POST',

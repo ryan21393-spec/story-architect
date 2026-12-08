@@ -234,6 +234,20 @@ function createMockGeminiService() {
         ],
       };
     },
+    async scanChapterForPlotThread({ chapterNumber, plotColumnName }) {
+      if (plotColumnName === 'The Sworn Brotherhood' && chapterNumber === 1) {
+        return {
+          hasActivity: true,
+          summary: 'Three allies swear an oath of brotherhood beneath the peach blossoms.',
+          rationale: 'The Peach Garden Oath in Chapter 1 launches this subplot.',
+        };
+      }
+      return {
+        hasActivity: false,
+        summary: '',
+        rationale: `Nothing related to "${plotColumnName}" occurred in Chapter ${chapterNumber}.`,
+      };
+    },
     async generateImage() {
       return sharp({
         create: {
@@ -427,3 +441,90 @@ test('End-to-end API flow: create book -> analyze chapters sequentially -> gener
     assert.equal(delPendingData.chapters.length, 2);
   });
 });
+
+test('POST /api/analyze-chapter/plot-cell scans a single chapter for a subplot and updates plot_grid_cells when found', async () => {
+  const mockSupabase = createMockSupabaseService();
+  const mockGemini = createMockGeminiService();
+  const app = createApp({
+    config: {
+      nodeEnv: 'test',
+      supabaseSchema: 'story_architect',
+      supabaseBucketName: 'story-assets',
+      missingEnvVars: [],
+    },
+    supabaseService: mockSupabase,
+    geminiService: mockGemini,
+  });
+
+  await withServer(app, async (baseUrl) => {
+    const createRes = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Three Kingdoms Sample',
+        author: 'Luo Guanzhong',
+        chapters: [
+          { title: 'Chapter 1: Peach Garden', raw_text: 'They swore an oath beneath peach blossoms.' },
+          { title: 'Chapter 2: Court', raw_text: 'Ministers debated in the capital.' },
+        ],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    const bookId = created.book.id;
+    const ch1Id = created.chapters[0].id;
+    const ch2Id = created.chapters[1].id;
+
+    // Initial analysis populates Main Plot + Coded Signals
+    await fetch(`${baseUrl}/api/analyze-chapter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookId, chapterId: ch1Id }),
+    });
+
+    // Scan Chapter 1 for "The Sworn Brotherhood" -> found=true
+    const foundRes = await fetch(`${baseUrl}/api/analyze-chapter/plot-cell`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bookId,
+        chapterId: ch1Id,
+        plotColumnName: 'The Sworn Brotherhood',
+      }),
+    });
+    assert.equal(foundRes.status, 200);
+    const foundData = await foundRes.json();
+    assert.equal(foundData.found, true);
+    assert.match(foundData.summary, /oath of brotherhood/i);
+    assert.ok(
+      foundData.plotGridCells.some(
+        (c) => c.chapter_number === 1 && c.plot_column_name === 'The Sworn Brotherhood'
+      )
+    );
+    assert.ok(foundData.rollingState.subplotColumns.includes('The Sworn Brotherhood'));
+    assert.ok(
+      foundData.chapter.analysis_json.plotGridUpdates.some(
+        (u) => u.plotColumnName === 'The Sworn Brotherhood'
+      )
+    );
+
+    // Scan Chapter 2 for "The Sworn Brotherhood" -> found=false (leaves plot_grid_cells unchanged)
+    const countBefore = foundData.plotGridCells.length;
+    const notFoundRes = await fetch(`${baseUrl}/api/analyze-chapter/plot-cell`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bookId,
+        chapterId: ch2Id,
+        plotColumnName: 'The Sworn Brotherhood',
+      }),
+    });
+    assert.equal(notFoundRes.status, 200);
+    const notFoundData = await notFoundRes.json();
+    assert.equal(notFoundData.found, false);
+    assert.equal(notFoundData.cell, null);
+    assert.equal(notFoundData.plotGridCells.length, countBefore);
+    assert.match(notFoundData.rationale, /Nothing related/i);
+  });
+});
+

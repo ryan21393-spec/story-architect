@@ -256,5 +256,215 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
     }
   });
 
+  // POST /api/analyze-chapter/plot-cell — Scan a single chapter for a specific Plot Grid column
+  router.post('/plot-cell', async (req, res, next) => {
+    try {
+      const { bookId, chapterId, chapterNumber, plotColumnName } = req.body || {};
+      const cleanColumn = String(plotColumnName || '').trim();
+
+      if (!bookId || (!chapterId && !chapterNumber) || !cleanColumn) {
+        return res.status(400).json({
+          error: 'Provide bookId, chapterId (or chapterNumber), and plotColumnName.',
+        });
+      }
+
+      const db = supabaseService.requireClient();
+
+      const { data: book, error: bookErr } = await db
+        .from('books')
+        .select('*')
+        .eq('id', bookId)
+        .single();
+
+      if (bookErr || !book) {
+        return res.status(404).json({
+          error: bookErr
+            ? formatSupabaseError(bookErr, supabaseService.schema)
+            : 'Book not found.',
+        });
+      }
+
+      const { data: bookChapters, error: chapErr } = await db
+        .from('chapters')
+        .select('*')
+        .eq('book_id', bookId)
+        .order('chapter_number', { ascending: true });
+
+      if (chapErr) {
+        throw new Error(formatSupabaseError(chapErr, supabaseService.schema));
+      }
+
+      const chapter = (bookChapters || []).find((ch) =>
+        chapterId ? ch.id === chapterId : Number(ch.chapter_number) === Number(chapterNumber)
+      );
+
+      if (!chapter) {
+        return res.status(404).json({ error: 'Chapter not found.' });
+      }
+
+      if (!chapter.raw_text || !chapter.raw_text.trim()) {
+        return res.status(400).json({ error: 'Chapter has no text available to scan.' });
+      }
+
+      const { data: existingCells, error: cellErr } = await db
+        .from('plot_grid_cells')
+        .select('*')
+        .eq('book_id', bookId)
+        .order('chapter_number', { ascending: true });
+
+      if (cellErr) {
+        throw new Error(formatSupabaseError(cellErr, supabaseService.schema));
+      }
+
+      const targetKey = normalizeKey(cleanColumn);
+      const isMainPlot = targetKey === 'main plot';
+      const rollingCols = Array.isArray(book.rolling_state?.subplotColumns)
+        ? book.rolling_state.subplotColumns
+        : [];
+      const matchedRollingCol = rollingCols.find((col) => normalizeKey(col) === targetKey);
+      const matchedCellCol = (existingCells || []).find(
+        (c) => normalizeKey(c.plot_column_name) === targetKey
+      )?.plot_column_name;
+      const canonicalCol = isMainPlot
+        ? 'Main Plot'
+        : matchedRollingCol || matchedCellCol || cleanColumn;
+
+      const existingThreadExamples = (existingCells || []).filter(
+        (c) =>
+          normalizeKey(c.plot_column_name) === targetKey &&
+          Number(c.chapter_number) !== Number(chapter.chapter_number)
+      );
+
+      const scanResult = await geminiService.scanChapterForPlotThread({
+        bookTitle: book.title,
+        author: book.author,
+        chapterNumber: chapter.chapter_number,
+        chapterTitle: chapter.title,
+        chapterText: chapter.raw_text,
+        plotColumnName: canonicalCol,
+        isMainPlot,
+        existingThreadExamples,
+      });
+
+      const summary = String(scanResult?.summary || '').trim();
+      const rationale = String(scanResult?.rationale || '').trim();
+      const found = Boolean(scanResult?.hasActivity) && summary.length > 0 && summary !== '—' && summary !== '-';
+
+      if (!found) {
+        return res.json({
+          found: false,
+          cell: null,
+          summary: '',
+          rationale:
+            rationale ||
+            `Nothing related to "${canonicalCol}" was found in this chapter.`,
+          plotGridCells: existingCells || [],
+        });
+      }
+
+      // Remove any existing duplicate cell for this chapter + column
+      const matchingRows = (existingCells || []).filter(
+        (c) =>
+          Number(c.chapter_number) === Number(chapter.chapter_number) &&
+          normalizeKey(c.plot_column_name) === targetKey
+      );
+      for (const oldRow of matchingRows) {
+        const { error: delErr } = await db
+          .from('plot_grid_cells')
+          .delete()
+          .eq('id', oldRow.id);
+        if (delErr) {
+          throw new Error(formatSupabaseError(delErr, supabaseService.schema));
+        }
+      }
+
+      const { data: insertedRows, error: insErr } = await db
+        .from('plot_grid_cells')
+        .insert({
+          book_id: bookId,
+          chapter_number: chapter.chapter_number,
+          plot_column_name: canonicalCol,
+          is_main_plot: isMainPlot,
+          summary,
+        })
+        .select('*');
+
+      if (insErr) {
+        throw new Error(formatSupabaseError(insErr, supabaseService.schema));
+      }
+
+      const insertedCell = Array.isArray(insertedRows) ? insertedRows[0] : insertedRows;
+
+      // Keep chapter.analysis_json.plotGridUpdates & book.rolling_state.subplotColumns in sync
+      let updatedChapter = chapter;
+      if (chapter.analysis_json && typeof chapter.analysis_json === 'object') {
+        const prevUpdates = Array.isArray(chapter.analysis_json.plotGridUpdates)
+          ? chapter.analysis_json.plotGridUpdates
+          : [];
+        const filteredUpdates = prevUpdates.filter(
+          (u) => normalizeKey(u?.plotColumnName) !== targetKey
+        );
+        const nextUpdates = [
+          ...filteredUpdates,
+          {
+            plotColumnName: canonicalCol,
+            isMainPlot,
+            summary,
+          },
+        ];
+        const nextAnalysis = {
+          ...chapter.analysis_json,
+          plotGridUpdates: nextUpdates,
+        };
+        const { data: savedChap, error: chapSaveErr } = await db
+          .from('chapters')
+          .update({ analysis_json: nextAnalysis })
+          .eq('id', chapter.id)
+          .select('*')
+          .single();
+
+        if (chapSaveErr) {
+          throw new Error(formatSupabaseError(chapSaveErr, supabaseService.schema));
+        }
+        updatedChapter = savedChap;
+      }
+
+      const nextRollingState = sanitizeRollingState({
+        ...(book.rolling_state || {}),
+        subplotColumns: [...rollingCols, canonicalCol],
+      });
+      const { error: bookSaveErr } = await db
+        .from('books')
+        .update({ rolling_state: nextRollingState })
+        .eq('id', bookId);
+
+      if (bookSaveErr) {
+        throw new Error(formatSupabaseError(bookSaveErr, supabaseService.schema));
+      }
+
+      const { data: allPlotCells, error: reloadErr } = await db
+        .from('plot_grid_cells')
+        .select('*')
+        .eq('book_id', bookId)
+        .order('chapter_number', { ascending: true });
+
+      if (reloadErr) {
+        throw new Error(formatSupabaseError(reloadErr, supabaseService.schema));
+      }
+
+      res.json({
+        found: true,
+        cell: insertedCell,
+        summary,
+        rationale,
+        plotGridCells: allPlotCells || [],
+        chapter: updatedChapter,
+        rollingState: nextRollingState,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   return router;
 }

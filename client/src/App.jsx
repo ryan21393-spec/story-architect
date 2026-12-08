@@ -214,6 +214,32 @@ export default function App() {
     await runSequentialQueue(activeBook.id, queue);
   }, [activeBook?.id, chapters, isAnalyzingSequential, runSequentialQueue]);
 
+  const handleScanPlotGridCell = useCallback(
+    async ({ chapterId, plotColumnName }) => {
+      if (!activeBook?.id || !chapterId || !plotColumnName) {
+        throw new Error('Missing chapter or plot thread information.');
+      }
+      const result = await api.scanPlotGridCell({
+        bookId: activeBook.id,
+        chapterId,
+        plotColumnName,
+      });
+      if (Array.isArray(result.plotGridCells)) {
+        setPlotGridCells(result.plotGridCells);
+      }
+      if (result.chapter?.id) {
+        setChapters((prev) =>
+          prev.map((ch) => (ch.id === result.chapter.id ? result.chapter : ch))
+        );
+      }
+      if (result.rollingState) {
+        setActiveBook((prev) => (prev ? { ...prev, rolling_state: result.rollingState } : prev));
+      }
+      return result;
+    },
+    [activeBook?.id]
+  );
+
   const handleStopSequentialAnalysis = () => {
     stopRunnerRef.current = true;
   };
@@ -472,6 +498,7 @@ export default function App() {
               chapters={chapters}
               plotGridCells={plotGridCells}
               onJumpToChapterId={handleJumpToChapterId}
+              onScanPlotCell={handleScanPlotGridCell}
             />
           ) : (
             <BookshelfView
