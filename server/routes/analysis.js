@@ -129,11 +129,17 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
         const existing = existingByKey.get(lookupKey);
 
         if (existing) {
+          const nextMetadata = {
+            ...(item.metadata_json && typeof item.metadata_json === 'object'
+              ? item.metadata_json
+              : {}),
+            ...(existing.metadata_json?.imageLocked ? { imageLocked: true } : {}),
+          };
           const { error: updateEntErr } = await db
             .from('entities')
             .update({
               first_chapter_number: item.first_chapter_number,
-              metadata_json: item.metadata_json,
+              metadata_json: nextMetadata,
               visual_prompt: item.visual_prompt || existing.visual_prompt,
             })
             .eq('id', existing.id);

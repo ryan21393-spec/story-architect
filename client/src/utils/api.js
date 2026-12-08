@@ -116,4 +116,11 @@ export const api = {
       body: formData,
     });
   },
+
+  setEntityImageLock({ entityId, locked }) {
+    return requestJson(`/api/entities/${encodeURIComponent(entityId)}/image-lock`, {
+      method: 'PATCH',
+      body: JSON.stringify({ locked: Boolean(locked) }),
+    });
+  },
 };

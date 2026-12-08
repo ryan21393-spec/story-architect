@@ -4,7 +4,9 @@ import {
   ChevronUp,
   Image as ImageIcon,
   Loader2,
+  Lock,
   Sparkles,
+  Unlock,
   Upload,
 } from 'lucide-react';
 
@@ -20,8 +22,10 @@ export function VisualCard({
   children,
   generating = false,
   uploading = false,
+  locking = false,
   onGenerateImage,
   onUploadImage,
+  onToggleImageLock,
 }) {
   const [promptOpen, setPromptOpen] = useState(false);
   const [draftPrompt, setDraftPrompt] = useState(visualPrompt || entity?.visual_prompt || '');
@@ -31,10 +35,11 @@ export function VisualCard({
   const effectivePrompt = draftPrompt || visualPrompt || entity?.visual_prompt || '';
   const imageUrl = entity?.image_url || null;
   const isCustom = Boolean(entity?.is_custom_image);
-  const busy = generating || uploading;
+  const isLocked = Boolean(entity?.metadata_json?.imageLocked);
+  const busy = generating || uploading || locking;
 
   const handleGenerate = async () => {
-    if (!entity?.id) return;
+    if (!entity?.id || isLocked) return;
     setLocalError('');
     try {
       await onGenerateImage(entity.id, effectivePrompt);
@@ -46,12 +51,22 @@ export function VisualCard({
   const handleFileChange = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file || !entity?.id) return;
+    if (!file || !entity?.id || isLocked) return;
     setLocalError('');
     try {
       await onUploadImage(entity.id, file);
     } catch (err) {
       setLocalError(err.message || 'Image upload failed.');
+    }
+  };
+
+  const handleToggleLock = async () => {
+    if (!entity?.id || !onToggleImageLock || busy) return;
+    setLocalError('');
+    try {
+      await onToggleImageLock(entity.id, !isLocked);
+    } catch (err) {
+      setLocalError(err.message || 'Could not update image lock.');
     }
   };
 
@@ -82,7 +97,15 @@ export function VisualCard({
               <span className="badge badge-reused">Established Portrait</span>
             )}
           </div>
-          {isCustom && <span className="badge badge-custom">Custom</span>}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {isLocked && imageUrl && (
+              <span className="badge badge-locked" title="Locked against accidental replacement">
+                <Lock size={11} />
+                Locked
+              </span>
+            )}
+            {isCustom && <span className="badge badge-custom">Custom</span>}
+          </div>
         </div>
       </div>
 
@@ -114,6 +137,7 @@ export function VisualCard({
               <textarea
                 className="prompt-editor"
                 value={draftPrompt}
+                disabled={isLocked}
                 onChange={(e) => setDraftPrompt(e.target.value)}
                 placeholder="Describe lighting, composition, clothing, or canonical book details…"
               />
@@ -132,8 +156,9 @@ export function VisualCard({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={busy}
+              disabled={busy || isLocked}
               onClick={handleGenerate}
+              title={isLocked ? 'Unlock image before regenerating' : undefined}
             >
               {generating ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
               {generating ? 'Generating…' : imageUrl ? 'Regenerate' : 'Generate Image'}
@@ -142,12 +167,37 @@ export function VisualCard({
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              disabled={busy}
+              disabled={busy || isLocked}
               onClick={() => fileInputRef.current?.click()}
+              title={isLocked ? 'Unlock image before replacing' : undefined}
             >
               {uploading ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
               {uploading ? 'Uploading…' : 'Replace / Upload'}
             </button>
+
+            {imageUrl && onToggleImageLock && (
+              <button
+                type="button"
+                className={`btn btn-sm ${isLocked ? 'btn-locked' : 'btn-secondary'}`}
+                disabled={busy}
+                onClick={handleToggleLock}
+                aria-pressed={isLocked}
+                title={
+                  isLocked
+                    ? 'Image is locked — click to unlock'
+                    : 'Lock this image so it cannot be accidentally replaced'
+                }
+              >
+                {locking ? (
+                  <Loader2 size={14} className="spin" />
+                ) : isLocked ? (
+                  <Unlock size={14} />
+                ) : (
+                  <Lock size={14} />
+                )}
+                {locking ? 'Saving…' : isLocked ? 'Unlock' : 'Lock'}
+              </button>
+            )}
 
             <input
               ref={fileInputRef}

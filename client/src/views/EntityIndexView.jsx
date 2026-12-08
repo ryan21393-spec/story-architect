@@ -11,8 +11,10 @@ export function EntityIndexView({
   entities,
   busyImageIds,
   uploadingImageIds,
+  lockingImageIds,
   onGenerateImage,
   onUploadImage,
+  onToggleImageLock,
   onJumpToChapterNumber,
 }) {
   const [search, setSearch] = useState('');
@@ -179,8 +181,10 @@ export function EntityIndexView({
                 visualPrompt={displayedEntity.visual_prompt}
                 generating={busyImageIds.has(displayedEntity.id)}
                 uploading={uploadingImageIds.has(displayedEntity.id)}
+                locking={Boolean(lockingImageIds?.has(displayedEntity.id))}
                 onGenerateImage={onGenerateImage}
                 onUploadImage={onUploadImage}
+                onToggleImageLock={onToggleImageLock}
               >
                 {allPhases.length > 1 && (
                   <div className="chapter-chip-list">

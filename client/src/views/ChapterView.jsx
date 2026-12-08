@@ -50,8 +50,10 @@ export function ChapterView({
   onAnalyzeSingleChapter,
   busyImageIds,
   uploadingImageIds,
+  lockingImageIds,
   onGenerateImage,
   onUploadImage,
+  onToggleImageLock,
   onGenerateAllForChapter,
   batchImageProgress,
 }) {
@@ -179,7 +181,10 @@ export function ChapterView({
   }
 
   const displayInfo = getChapterDisplayInfo(chapter, chapters);
-  const missingChapterImages = chapterVisualEntities.filter((e) => !e.image_url);
+  const unlockedChapterEntities = chapterVisualEntities.filter(
+    (e) => !e.metadata_json?.imageLocked
+  );
+  const missingChapterImages = unlockedChapterEntities.filter((e) => !e.image_url);
   const isChapterBusy =
     chapter.status === 'analyzing' ||
     (isAnalyzingSequential && analyzingChapterNumber === chapter.chapter_number);
@@ -345,9 +350,13 @@ export function ChapterView({
               type="button"
               id="generate-all-chapter-images-btn"
               className="btn btn-primary btn-sm"
-              disabled={Boolean(batchImageProgress)}
+              disabled={Boolean(batchImageProgress) || unlockedChapterEntities.length === 0}
               onClick={() => onGenerateAllForChapter(chapterVisualEntities)}
-              title="Generates WebP artwork for every card in this chapter that does not yet have an image"
+              title={
+                unlockedChapterEntities.length === 0
+                  ? 'All images in this chapter are locked'
+                  : 'Generates WebP artwork for unlocked cards in this chapter (locked images are preserved)'
+              }
             >
               {batchImageProgress ? (
                 <Loader2 size={14} className="spin" />
@@ -356,9 +365,11 @@ export function ChapterView({
               )}
               {batchImageProgress
                 ? `Generating ${batchImageProgress.completed}/${batchImageProgress.total}…`
-                : missingChapterImages.length > 0
-                  ? `Generate All Images (${missingChapterImages.length})`
-                  : 'Regenerate All Images'}
+                : unlockedChapterEntities.length === 0
+                  ? 'All Images Locked'
+                  : missingChapterImages.length > 0
+                    ? `Generate All Images (${missingChapterImages.length})`
+                    : 'Regenerate All Images'}
             </button>
           )}
         </div>
@@ -412,8 +423,10 @@ export function ChapterView({
               visualPrompt={analysis.summaryAndSetting?.visualPrompt}
               generating={Boolean(settingEntity && busyImageIds.has(settingEntity.id))}
               uploading={Boolean(settingEntity && uploadingImageIds.has(settingEntity.id))}
+              locking={Boolean(settingEntity && lockingImageIds?.has(settingEntity.id))}
               onGenerateImage={onGenerateImage}
               onUploadImage={onUploadImage}
+              onToggleImageLock={onToggleImageLock}
             >
               <p className="visual-card-prose">{analysis.summaryAndSetting?.chapterSummary}</p>
               <div className="meta-kv-grid">
@@ -440,8 +453,10 @@ export function ChapterView({
               visualPrompt={analysis.plotAndConflict?.visualPrompt}
               generating={Boolean(plotSceneEntity && busyImageIds.has(plotSceneEntity.id))}
               uploading={Boolean(plotSceneEntity && uploadingImageIds.has(plotSceneEntity.id))}
+              locking={Boolean(plotSceneEntity && lockingImageIds?.has(plotSceneEntity.id))}
               onGenerateImage={onGenerateImage}
               onUploadImage={onUploadImage}
+              onToggleImageLock={onToggleImageLock}
             >
               {analysis.plotAndConflict?.centralConflict && (
                 <div className="etymology-box">
@@ -522,8 +537,10 @@ export function ChapterView({
                       uploading={Boolean(
                         activeEntity && uploadingImageIds.has(activeEntity.id)
                       )}
+                      locking={Boolean(activeEntity && lockingImageIds?.has(activeEntity.id))}
                       onGenerateImage={onGenerateImage}
                       onUploadImage={onUploadImage}
+                      onToggleImageLock={onToggleImageLock}
                     >
                       {activeVariant?.metadata_json?.transformationReason &&
                         activeVariant.first_chapter_number === chapter.chapter_number && (
@@ -596,8 +613,10 @@ export function ChapterView({
                       visualPrompt={ent?.visual_prompt || loc.visualPrompt}
                       generating={Boolean(ent && busyImageIds.has(ent.id))}
                       uploading={Boolean(ent && uploadingImageIds.has(ent.id))}
+                      locking={Boolean(ent && lockingImageIds?.has(ent.id))}
                       onGenerateImage={onGenerateImage}
                       onUploadImage={onUploadImage}
+                      onToggleImageLock={onToggleImageLock}
                     >
                       <p className="visual-card-prose">{loc.significance}</p>
                     </VisualCard>
@@ -636,8 +655,10 @@ export function ChapterView({
                       visualPrompt={ent?.visual_prompt || item.visualPrompt}
                       generating={Boolean(ent && busyImageIds.has(ent.id))}
                       uploading={Boolean(ent && uploadingImageIds.has(ent.id))}
+                      locking={Boolean(ent && lockingImageIds?.has(ent.id))}
                       onGenerateImage={onGenerateImage}
                       onUploadImage={onUploadImage}
+                      onToggleImageLock={onToggleImageLock}
                     >
                       <p className="visual-card-prose">{item.functionAndSignificance}</p>
                     </VisualCard>

@@ -132,6 +132,23 @@
   color: var(--accent-primary);
 }
 
+.badge-locked {
+  background-color: #1f1b18;
+  color: #f9f6f0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.btn-locked {
+  background-color: #f4ece0;
+  color: #6b4712;
+  border-color: #dfc395;
+}
+
+.btn-locked:hover:not(:disabled) {
+  background-color: #ecdec9;
+  border-color: #cfa96d;
+}
+
 /* Alerts & Banners */
 .banner {
   display: flex;

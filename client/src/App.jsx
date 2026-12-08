@@ -37,9 +37,10 @@ export default function App() {
   const [analysisError, setAnalysisError] = useState('');
   const stopRunnerRef = useRef(false);
 
-  // Per-entity image generation / upload busy tracking
+  // Per-entity image generation / upload / lock busy tracking
   const [busyImageIds, setBusyImageIds] = useState(() => new Set());
   const [uploadingImageIds, setUploadingImageIds] = useState(() => new Set());
+  const [lockingImageIds, setLockingImageIds] = useState(() => new Set());
   const [batchImageProgress, setBatchImageProgress] = useState(null);
 
   const loadBookshelf = useCallback(async () => {
@@ -362,10 +363,29 @@ export default function App() {
     [replaceEntityInState]
   );
 
+  const handleToggleImageLock = useCallback(
+    async (entityId, locked) => {
+      setLockingImageIds((prev) => new Set(prev).add(entityId));
+      try {
+        const res = await api.setEntityImageLock({ entityId, locked });
+        replaceEntityInState(res.entity);
+        return res.entity;
+      } finally {
+        setLockingImageIds((prev) => {
+          const next = new Set(prev);
+          next.delete(entityId);
+          return next;
+        });
+      }
+    },
+    [replaceEntityInState]
+  );
+
   const handleGenerateAllForChapter = useCallback(
     async (chapterEntities) => {
-      const missing = chapterEntities.filter((e) => !e.image_url);
-      const targets = missing.length > 0 ? missing : chapterEntities;
+      const unlocked = chapterEntities.filter((e) => !e.metadata_json?.imageLocked);
+      const missing = unlocked.filter((e) => !e.image_url);
+      const targets = missing.length > 0 ? missing : unlocked;
       if (targets.length === 0) return;
 
       setBatchImageProgress({ completed: 0, total: targets.length });
@@ -480,8 +500,10 @@ export default function App() {
               onAnalyzeSingleChapter={handleAnalyzeSingleChapter}
               busyImageIds={busyImageIds}
               uploadingImageIds={uploadingImageIds}
+              lockingImageIds={lockingImageIds}
               onGenerateImage={handleGenerateImage}
               onUploadImage={handleUploadImage}
+              onToggleImageLock={handleToggleImageLock}
               onGenerateAllForChapter={handleGenerateAllForChapter}
               batchImageProgress={batchImageProgress}
             />
@@ -493,8 +515,10 @@ export default function App() {
               entities={entities}
               busyImageIds={busyImageIds}
               uploadingImageIds={uploadingImageIds}
+              lockingImageIds={lockingImageIds}
               onGenerateImage={handleGenerateImage}
               onUploadImage={handleUploadImage}
+              onToggleImageLock={handleToggleImageLock}
               onJumpToChapterNumber={handleJumpToChapterNumber}
             />
           ) : activeView === 'world' && activeBook ? (
@@ -505,8 +529,10 @@ export default function App() {
               entities={entities}
               busyImageIds={busyImageIds}
               uploadingImageIds={uploadingImageIds}
+              lockingImageIds={lockingImageIds}
               onGenerateImage={handleGenerateImage}
               onUploadImage={handleUploadImage}
+              onToggleImageLock={handleToggleImageLock}
               onJumpToChapterNumber={handleJumpToChapterNumber}
             />
           ) : activeView === 'plot-grid' && activeBook ? (

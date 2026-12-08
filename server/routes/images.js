@@ -50,6 +50,12 @@ export function createImagesRouter({ supabaseService, geminiService }) {
         });
       }
 
+      if (entity.metadata_json?.imageLocked) {
+        return res.status(423).json({
+          error: 'This image is locked. Unlock it first before regenerating.',
+        });
+      }
+
       const promptToUse = String(visualPrompt || entity.visual_prompt || entity.name || '').trim();
       if (!promptToUse) {
         return res.status(400).json({ error: 'A visual prompt is required to generate artwork.' });
@@ -128,6 +134,12 @@ export function createImagesRouter({ supabaseService, geminiService }) {
         });
       }
 
+      if (entity.metadata_json?.imageLocked) {
+        return res.status(423).json({
+          error: 'This image is locked. Unlock it first before replacing it.',
+        });
+      }
+
       const { buffer: webpBuffer, info } = await compressToWebp(req.file.buffer);
 
       const { publicUrl } = await supabaseService.uploadWebpAsset({
@@ -163,6 +175,60 @@ export function createImagesRouter({ supabaseService, geminiService }) {
           isCustom: true,
         },
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // PATCH /api/entities/:entityId/image-lock — Lock or unlock an entity image against replacement
+  router.patch('/entities/:entityId/image-lock', async (req, res, next) => {
+    try {
+      const db = supabaseService.requireClient();
+      const { entityId } = req.params;
+      const locked = Boolean(req.body?.locked);
+
+      if (!entityId) {
+        return res.status(400).json({ error: 'entityId is required.' });
+      }
+
+      const { data: entity, error: fetchErr } = await db
+        .from('entities')
+        .select('*')
+        .eq('id', entityId)
+        .single();
+
+      if (fetchErr || !entity) {
+        return res.status(404).json({
+          error: fetchErr
+            ? formatSupabaseError(fetchErr, supabaseService.schema)
+            : 'Entity not found.',
+        });
+      }
+
+      const prevMeta =
+        entity.metadata_json && typeof entity.metadata_json === 'object'
+          ? entity.metadata_json
+          : {};
+
+      const { data: updatedEntity, error: updateErr } = await db
+        .from('entities')
+        .update({
+          metadata_json: {
+            ...prevMeta,
+            imageLocked: locked,
+          },
+        })
+        .eq('id', entity.id)
+        .select('*')
+        .single();
+
+      if (updateErr) {
+        return res.status(500).json({
+          error: formatSupabaseError(updateErr, supabaseService.schema),
+        });
+      }
+
+      res.json({ entity: updatedEntity });
     } catch (err) {
       next(err);
     }

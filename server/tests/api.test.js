@@ -538,3 +538,116 @@ test('POST /api/analyze-chapter/plot-cell scans a single chapter for a subplot a
   });
 });
 
+test('PATCH /api/entities/:entityId/image-lock blocks regeneration/upload while locked and preserves lock across chapter re-analysis', async () => {
+  const mockSupabase = createMockSupabaseService();
+  const mockGemini = createMockGeminiService();
+  const app = createApp({
+    config: {
+      nodeEnv: 'test',
+      supabaseSchema: 'story_architect',
+      supabaseBucketName: 'story-assets',
+      missingEnvVars: [],
+    },
+    supabaseService: mockSupabase,
+    geminiService: mockGemini,
+  });
+
+  await withServer(app, async (baseUrl) => {
+    const createRes = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Lock Test Novel',
+        author: 'A. Author',
+        chapters: [{ title: 'Chapter 1', raw_text: 'Clara kept watch at the lighthouse.' }],
+      }),
+    });
+    const created = await createRes.json();
+    const bookId = created.book.id;
+    const ch1Id = created.chapters[0].id;
+
+    const analyzeRes = await fetch(`${baseUrl}/api/analyze-chapter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookId, chapterId: ch1Id }),
+    });
+    const analyzed = await analyzeRes.json();
+    const clara = analyzed.entities.find(
+      (e) => e.entity_type === 'character' && e.name === 'Clara Vance'
+    );
+    assert.ok(clara);
+
+    // Generate initial portrait
+    const gen1 = await fetch(`${baseUrl}/api/generate-image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entityId: clara.id }),
+    });
+    assert.equal(gen1.status, 200);
+    const gen1Data = await gen1.json();
+    assert.ok(gen1Data.entity.image_url);
+
+    // Lock the image
+    const lockRes = await fetch(`${baseUrl}/api/entities/${clara.id}/image-lock`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: true }),
+    });
+    assert.equal(lockRes.status, 200);
+    const lockData = await lockRes.json();
+    assert.equal(lockData.entity.metadata_json.imageLocked, true);
+
+    // Regeneration must be rejected with 423 Locked
+    const blockedGen = await fetch(`${baseUrl}/api/generate-image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entityId: clara.id }),
+    });
+    assert.equal(blockedGen.status, 423);
+
+    // Custom upload must also be rejected with 423 Locked
+    const customPng = await sharp({
+      create: { width: 400, height: 400, channels: 3, background: { r: 20, g: 40, b: 60 } },
+    })
+      .png()
+      .toBuffer();
+    const form = new FormData();
+    form.append('entityId', clara.id);
+    form.append('image', new Blob([customPng], { type: 'image/png' }), 'test.png');
+    const blockedUpload = await fetch(`${baseUrl}/api/upload-image`, {
+      method: 'POST',
+      body: form,
+    });
+    assert.equal(blockedUpload.status, 423);
+
+    // Re-analyzing chapter 1 preserves imageLocked=true
+    const reanalyzeRes = await fetch(`${baseUrl}/api/analyze-chapter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookId, chapterId: ch1Id }),
+    });
+    assert.equal(reanalyzeRes.status, 200);
+    const reanalyzed = await reanalyzeRes.json();
+    const claraAfterReanalyze = reanalyzed.entities.find((e) => e.id === clara.id);
+    assert.equal(claraAfterReanalyze.metadata_json.imageLocked, true);
+
+    // Unlocking allows regeneration again
+    const unlockRes = await fetch(`${baseUrl}/api/entities/${clara.id}/image-lock`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: false }),
+    });
+    assert.equal(unlockRes.status, 200);
+    const unlockData = await unlockRes.json();
+    assert.equal(unlockData.entity.metadata_json.imageLocked, false);
+
+    const gen2 = await fetch(`${baseUrl}/api/generate-image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entityId: clara.id }),
+    });
+    assert.equal(gen2.status, 200);
+  });
+});
+
+
