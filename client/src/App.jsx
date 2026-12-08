@@ -465,10 +465,12 @@ export default function App() {
               chapters={chapters}
               chapter={selectedChapter}
               entities={entities}
+              plotGridCells={plotGridCells}
               onSelectChapter={setSelectedChapterId}
               onOpenAddChapter={() => setShowAddChapterModal(true)}
               onRenameChapter={handleRenameChapter}
               onJumpToPlotGrid={() => setActiveView('plot-grid')}
+              onScanPlotCell={handleScanPlotGridCell}
               isAnalyzingSequential={isAnalyzingSequential}
               analyzingChapterNumber={analyzingChapterNumber}
               analysisError={analysisError}

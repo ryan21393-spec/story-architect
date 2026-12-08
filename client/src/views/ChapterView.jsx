@@ -19,6 +19,7 @@ import {
 import { VisualCard } from '../components/VisualCard.jsx';
 import { AdditionalNamesSection } from '../components/AdditionalNamesSection.jsx';
 import { AnalysisRunnerBar } from '../components/AnalysisRunnerBar.jsx';
+import { MiniPlotGridModal } from '../components/MiniPlotGridModal.jsx';
 import { getChapterDisplayInfo, isPrologueTitle } from '../utils/chapterSplitter.js';
 
 function normalizeKey(value) {
@@ -33,10 +34,12 @@ export function ChapterView({
   chapters,
   chapter,
   entities,
+  plotGridCells = [],
   onSelectChapter,
   onOpenAddChapter,
   onRenameChapter,
   onJumpToPlotGrid,
+  onScanPlotCell,
   isAnalyzingSequential,
   analyzingChapterNumber,
   analysisError,
@@ -52,12 +55,14 @@ export function ChapterView({
   batchImageProgress,
 }) {
   const [showRawText, setShowRawText] = useState(false);
+  const [showMiniPlotGrid, setShowMiniPlotGrid] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [savingTitle, setSavingTitle] = useState(false);
 
   useEffect(() => {
     setEditingTitle(false);
+    setShowMiniPlotGrid(false);
     setTitleDraft(chapter?.title || '');
   }, [chapter?.id, chapter?.title]);
 
@@ -320,6 +325,19 @@ export function ChapterView({
             )}
             {analysis ? 'Re-analyze' : 'Analyze Section'}
           </button>
+
+          {analysis && (
+            <button
+              type="button"
+              id="chapter-mini-plot-grid-btn"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowMiniPlotGrid(true)}
+              title="View a spoiler-free Mini Plot Grid of threads updated in this chapter (up to this chapter only)"
+            >
+              <Grid3X3 size={14} />
+              Mini Plot Grid
+            </button>
+          )}
 
           {analysis && chapterVisualEntities.length > 0 && (
             <button
@@ -661,14 +679,25 @@ export function ChapterView({
                   <Grid3X3 size={20} style={{ color: 'var(--accent-primary)' }} />
                   Plot Grid Updates
                 </h2>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={onJumpToPlotGrid}
-                >
-                  <Compass size={14} />
-                  Open Full Plot Grid
-                </button>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <button
+                    type="button"
+                    id="section-mini-plot-grid-btn"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => setShowMiniPlotGrid(true)}
+                  >
+                    <Grid3X3 size={14} />
+                    Mini Plot Grid
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onJumpToPlotGrid}
+                  >
+                    <Compass size={14} />
+                    Open Full Plot Grid
+                  </button>
+                </div>
               </div>
               <div className="themes-grid">
                 {analysis.plotGridUpdates.map((beat, idx) => (
@@ -719,6 +748,19 @@ export function ChapterView({
             {chapter.raw_text}
           </div>
         </div>
+      )}
+
+      {showMiniPlotGrid && (
+        <MiniPlotGridModal
+          bookTitle={book.title}
+          chapters={chapters}
+          chapter={chapter}
+          plotGridCells={plotGridCells}
+          onClose={() => setShowMiniPlotGrid(false)}
+          onSelectChapter={onSelectChapter}
+          onJumpToFullPlotGrid={onJumpToPlotGrid}
+          onScanPlotCell={onScanPlotCell}
+        />
       )}
     </section>
   );

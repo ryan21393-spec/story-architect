@@ -1114,6 +1114,10 @@
   max-width: 560px;
 }
 
+.modal-dialog.modal-wide {
+  max-width: min(1120px, 95vw);
+}
+
 .modal-header {
   padding: 18px 22px;
   border-bottom: 1px solid var(--border-subtle);
@@ -1128,9 +1132,29 @@
   padding: 20px 22px;
   overflow-y: auto;
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.mini-plot-grid-wrapper {
+  max-height: 48vh;
+}
+
+.mini-plot-current-row td {
+  background-color: #fbf5eb;
+}
+
+.mini-plot-current-row td.chapter-col-cell {
+  background-color: #f7efe2;
+}
+
+.mini-plot-detail-panel {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
 }
 
 .modal-footer {
