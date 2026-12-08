@@ -1,0 +1,155 @@
+import { useRef, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Image as ImageIcon,
+  Loader2,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
+
+export function VisualCard({
+  entity,
+  title,
+  subtitle,
+  entityType = 'setting',
+  isNew = false,
+  isReusedPortrait = false,
+  visualPrompt,
+  children,
+  generating = false,
+  uploading = false,
+  onGenerateImage,
+  onUploadImage,
+}) {
+  const [promptOpen, setPromptOpen] = useState(false);
+  const [draftPrompt, setDraftPrompt] = useState(visualPrompt || entity?.visual_prompt || '');
+  const [localError, setLocalError] = useState('');
+  const fileInputRef = useRef(null);
+
+  const effectivePrompt = draftPrompt || visualPrompt || entity?.visual_prompt || '';
+  const imageUrl = entity?.image_url || null;
+  const isCustom = Boolean(entity?.is_custom_image);
+  const busy = generating || uploading;
+
+  const handleGenerate = async () => {
+    if (!entity?.id) return;
+    setLocalError('');
+    try {
+      await onGenerateImage(entity.id, effectivePrompt);
+    } catch (err) {
+      setLocalError(err.message || 'Image generation failed.');
+    }
+  };
+
+  const handleFileChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !entity?.id) return;
+    setLocalError('');
+    try {
+      await onUploadImage(entity.id, file);
+    } catch (err) {
+      setLocalError(err.message || 'Image upload failed.');
+    }
+  };
+
+  return (
+    <article className="visual-card">
+      <div className={`visual-card-media ${entityType === 'character' ? 'portrait' : ''}`}>
+        {imageUrl ? (
+          <img src={imageUrl} alt={title} loading="lazy" />
+        ) : (
+          <div className="visual-card-placeholder">
+            <ImageIcon size={26} />
+            <p>{effectivePrompt || 'Ready for editorial artwork generation or custom upload.'}</p>
+          </div>
+        )}
+
+        <div className="visual-card-overlay-badges">
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {isNew && <span className="badge badge-new">NEW</span>}
+            {isReusedPortrait && imageUrl && (
+              <span className="badge badge-reused">Established Portrait</span>
+            )}
+          </div>
+          {isCustom && <span className="badge badge-custom">Custom</span>}
+        </div>
+      </div>
+
+      <div className="visual-card-body">
+        <div className="visual-card-heading">
+          <div>
+            <h3 className="visual-card-title">{title}</h3>
+            {subtitle && (
+              <div style={{ fontSize: '0.8rem', color: 'var(--ink-muted)', marginTop: 2 }}>
+                {subtitle}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {children}
+
+        {effectivePrompt && (
+          <div className="prompt-disclosure">
+            <button
+              type="button"
+              className="prompt-toggle"
+              onClick={() => setPromptOpen((v) => !v)}
+            >
+              {promptOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              Visual Prompt
+            </button>
+            {promptOpen && (
+              <textarea
+                className="prompt-editor"
+                value={draftPrompt}
+                onChange={(e) => setDraftPrompt(e.target.value)}
+                placeholder="Describe lighting, composition, clothing, or canonical book details…"
+              />
+            )}
+          </div>
+        )}
+
+        {localError && (
+          <div className="banner banner-error" style={{ padding: '8px 10px', marginBottom: 0 }}>
+            {localError}
+          </div>
+        )}
+
+        {entity?.id && (
+          <div className="visual-card-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busy}
+              onClick={handleGenerate}
+            >
+              {generating ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
+              {generating ? 'Generating…' : imageUrl ? 'Regenerate' : 'Generate Image'}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busy}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {uploading ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
+              {uploading ? 'Uploading…' : 'Replace / Upload'}
+            </button>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              style={{ display: 'none' }}
+              onChange={handleFileChange}
+            />
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}

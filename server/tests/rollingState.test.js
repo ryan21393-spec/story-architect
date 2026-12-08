@@ -1,0 +1,193 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_ROLLING_STATE,
+  reconcileChapterAnalysis,
+  sanitizeRollingState,
+} from '../services/rollingState.js';
+
+test('sanitizeRollingState always guarantees Main Plot first and deduplicates entries', () => {
+  const sanitized = sanitizeRollingState({
+    seenCharacters: ['Elizabeth Bennet', 'elizabeth bennet ', 'Mr. Darcy'],
+    runningThemes: ['Pride', 'PRIDE', 'Class'],
+    establishedLocations: ['Longbourn'],
+    establishedItems: ['Letter'],
+    subplotColumns: ['Wickham Intrigue', 'Main Plot', 'wickham intrigue'],
+  });
+
+  assert.deepEqual(sanitized.seenCharacters, ['Elizabeth Bennet', 'Mr. Darcy']);
+  assert.deepEqual(sanitized.runningThemes, ['Pride', 'Class']);
+  assert.deepEqual(sanitized.subplotColumns, ['Main Plot', 'Wickham Intrigue']);
+});
+
+test('reconcileChapterAnalysis deterministically sets isNew only on first appearance and preserves canonical names', () => {
+  // Chapter 1 analysis
+  const ch1 = reconcileChapterAnalysis({
+    previousRollingState: DEFAULT_ROLLING_STATE,
+    existingEntities: [],
+    chapterNumber: 1,
+    chapterTitle: 'The Arrival at Netherfield',
+    rawAnalysis: {
+      summaryAndSetting: {
+        chapterSummary: 'News reaches Longbourn that Netherfield Park is let.',
+        timePeriod: 'Early 19th century autumn',
+        atmosphere: 'Witty domestic anticipation',
+        backdrop: 'The Bennet parlor at Longbourn',
+        visualPrompt: 'Regency English drawing room with morning light',
+      },
+      plotAndConflict: {
+        keyEvents: ['Mrs. Bennet announces Mr. Bingley has rented Netherfield.'],
+        centralConflict: 'Mrs. Bennet presses Mr. Bennet to visit the wealthy newcomer.',
+        visualPrompt: 'Animated parlor debate over tea',
+      },
+      characters: [
+        {
+          canonicalName: 'Elizabeth Bennet',
+          isNew: false, // Even if model makes a mistake, Ch1 must be isNew=true
+          nameEtymologyAndMeaning: 'Hebrew Elisheba, meaning God is my oath.',
+          traitsAndCharacteristics: ['Perceptive', 'Witty'],
+          chapterSynopsis: 'Mentioned as her father’s favorite.',
+          visualPrompt: 'Regency young woman with dark sparkling eyes',
+        },
+        {
+          canonicalName: 'Mr. Bennet',
+          isNew: true,
+          nameEtymologyAndMeaning: 'Latin Benedictus, meaning blessed.',
+          traitsAndCharacteristics: ['Sardonic', 'Detached'],
+          chapterSynopsis: 'Teases his wife while concealing his plan to visit Bingley.',
+          visualPrompt: 'Scholarly Regency gentleman in armchair',
+        },
+      ],
+      importantLocations: [
+        {
+          name: 'Longbourn',
+          significance: 'The entailed Bennet family estate.',
+          visualPrompt: 'Modest Georgian country manor in Hertfordshire',
+        },
+      ],
+      importantItems: [
+        {
+          name: 'Letter of Introduction',
+          significance: 'Social currency required for gentry visits.',
+          functionAndSignificance: 'Enables formal acquaintance with Netherfield.',
+          visualPrompt: 'Wax-sealed Regency cream parchment envelope',
+        },
+      ],
+      runningThemes: [
+        {
+          theme: 'Marriage & Economic Security',
+          chapterDevelopment: 'Establishes the urgency of marrying off five daughters.',
+        },
+      ],
+      plotGridUpdates: [
+        {
+          plotColumnName: 'Main Plot',
+          isMainPlot: true,
+          summary: 'Bingley arrives at Netherfield, setting the marriage plot in motion.',
+        },
+        {
+          plotColumnName: 'Bennet Family Finances',
+          isMainPlot: false,
+          summary: 'The pressure of the estate entailment drives Mrs. Bennet’s anxiety.',
+        },
+      ],
+    },
+  });
+
+  assert.equal(ch1.normalizedAnalysis.characters[0].isNew, true);
+  assert.equal(ch1.normalizedAnalysis.characters[1].isNew, true);
+  assert.deepEqual(ch1.nextRollingState.seenCharacters, ['Elizabeth Bennet', 'Mr. Bennet']);
+  assert.deepEqual(ch1.nextRollingState.subplotColumns, ['Main Plot', 'Bennet Family Finances']);
+
+  // Simulate DB entity rows saved from Ch1 (with an existing portrait on Elizabeth)
+  const dbEntitiesAfterCh1 = ch1.entityUpserts.map((ent, idx) => ({
+    id: `ent-${idx}`,
+    ...ent,
+    image_url: ent.name === 'Elizabeth Bennet' ? 'https://cdn.example/elizabeth.webp' : null,
+    is_custom_image: ent.name === 'Elizabeth Bennet',
+  }));
+
+  // Chapter 2 analysis: Elizabeth reappears with slightly altered casing and erroneous isNew: true
+  const ch2 = reconcileChapterAnalysis({
+    previousRollingState: ch1.nextRollingState,
+    existingEntities: dbEntitiesAfterCh1,
+    chapterNumber: 2,
+    chapterTitle: 'The Meryton Assembly',
+    rawAnalysis: {
+      summaryAndSetting: {
+        chapterSummary: 'The family attends the assembly ball.',
+        timePeriod: 'Evening',
+        atmosphere: 'Festive yet socially charged',
+        backdrop: 'Meryton Assembly Rooms',
+        visualPrompt: 'Candlelit Regency ballroom',
+      },
+      plotAndConflict: {
+        keyEvents: ['Darcy slights Elizabeth at the ball.'],
+        centralConflict: 'First impressions sow mutual prejudice.',
+        visualPrompt: 'Ballroom glance across dancers',
+      },
+      characters: [
+        {
+          canonicalName: 'elizabeth bennet',
+          isNew: true, // Model error: should be corrected to false!
+          nameEtymologyAndMeaning: 'Hebrew Elisheba.',
+          traitsAndCharacteristics: ['Resilient', 'Amused'],
+          chapterSynopsis: 'Overhears Darcy’s slight and laughs it off.',
+          visualPrompt: 'Different prompt that should not overwrite debut prompt',
+        },
+        {
+          canonicalName: 'Fitzwilliam Darcy',
+          isNew: true,
+          nameEtymologyAndMeaning: 'Norman French d’Arcy, meaning from Arcy.',
+          traitsAndCharacteristics: ['Proud', 'Reserved'],
+          chapterSynopsis: 'Refuses to dance with Elizabeth.',
+          visualPrompt: 'Tall severe Regency gentleman in dark coat',
+        },
+      ],
+      importantLocations: [
+        {
+          name: 'longbourn',
+          significance: 'The family returns here after the ball.',
+          visualPrompt: 'Longbourn at night',
+        },
+      ],
+      importantItems: [],
+      runningThemes: [
+        {
+          theme: 'Pride & First Impressions',
+          chapterDevelopment: 'Darcy’s hauteur crystallizes Elizabeth’s prejudice.',
+        },
+      ],
+      plotGridUpdates: [
+        {
+          plotColumnName: 'Main Plot',
+          isMainPlot: true,
+          summary: 'Darcy insults Elizabeth, cementing their initial antagonism.',
+        },
+      ],
+    },
+  });
+
+  const elizabethCh2 = ch2.normalizedAnalysis.characters.find(
+    (c) => c.canonicalName === 'Elizabeth Bennet'
+  );
+  const darcyCh2 = ch2.normalizedAnalysis.characters.find(
+    (c) => c.canonicalName === 'Fitzwilliam Darcy'
+  );
+
+  assert.ok(elizabethCh2, 'Elizabeth canonical casing should be preserved');
+  assert.equal(elizabethCh2.isNew, false, 'Returning character MUST have isNew=false');
+  assert.equal(darcyCh2.isNew, true, 'First-appearance character MUST have isNew=true');
+
+  const elizabethUpsert = ch2.entityUpserts.find(
+    (e) => e.entity_type === 'character' && e.name === 'Elizabeth Bennet'
+  );
+  assert.equal(elizabethUpsert.first_chapter_number, 1);
+  assert.deepEqual(elizabethUpsert.metadata_json.appearances, [1, 2]);
+  assert.equal(elizabethUpsert.preserveImage, true);
+  assert.equal(
+    elizabethUpsert.visual_prompt,
+    'Regency young woman with dark sparkling eyes',
+    'Established character visual prompt should be preserved on return'
+  );
+});

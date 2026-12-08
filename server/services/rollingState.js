@@ -1,0 +1,443 @@
+export const DEFAULT_ROLLING_STATE = Object.freeze({
+  seenCharacters: [],
+  runningThemes: [],
+  establishedLocations: [],
+  establishedItems: [],
+  subplotColumns: ['Main Plot'],
+});
+
+export function normalizeKey(value) {
+  return String(value || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+export function cleanLabel(value) {
+  return String(value || '')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+export function sanitizeRollingState(state) {
+  const raw = state && typeof state === 'object' ? state : {};
+  const dedupeList = (items) => {
+    const seen = new Set();
+    const result = [];
+    for (const item of Array.isArray(items) ? items : []) {
+      const cleaned = cleanLabel(item);
+      const key = normalizeKey(cleaned);
+      if (cleaned && !seen.has(key)) {
+        seen.add(key);
+        result.push(cleaned);
+      }
+    }
+    return result;
+  };
+
+  const rawSubplots = dedupeList(raw.subplotColumns || []);
+  const withoutMain = rawSubplots.filter((col) => normalizeKey(col) !== 'main plot');
+
+  return {
+    seenCharacters: dedupeList(raw.seenCharacters),
+    runningThemes: dedupeList(raw.runningThemes),
+    establishedLocations: dedupeList(raw.establishedLocations),
+    establishedItems: dedupeList(raw.establishedItems),
+    subplotColumns: ['Main Plot', ...withoutMain],
+  };
+}
+
+function buildCanonicalMap(list) {
+  const map = new Map();
+  for (const item of list) {
+    const cleaned = cleanLabel(item);
+    const key = normalizeKey(cleaned);
+    if (cleaned && !map.has(key)) {
+      map.set(key, cleaned);
+    }
+  }
+  return map;
+}
+
+/**
+ * Reconciles AI structured chapter analysis against the book's rolling state
+ * and existing canonical entities in the database.
+ *
+ * - Enforces deterministic `isNew` flags for characters (true ONLY on first appearance)
+ * - Resolves canonical casing for returning characters, locations, items, themes, and subplots
+ * - Produces entity upsert records (including chapter Setting & Plot Scene visual cards)
+ * - Produces plot_grid_cells upsert records
+ */
+export function reconcileChapterAnalysis({
+  previousRollingState,
+  existingEntities = [],
+  rawAnalysis,
+  chapterNumber,
+  chapterTitle,
+}) {
+  const state = sanitizeRollingState(previousRollingState);
+
+  const entityLookup = new Map();
+  for (const ent of existingEntities) {
+    entityLookup.set(`${ent.entity_type}::${normalizeKey(ent.name)}`, ent);
+  }
+
+  const seenCharMap = buildCanonicalMap(state.seenCharacters);
+  const themeMap = buildCanonicalMap(state.runningThemes);
+  const locationMap = buildCanonicalMap(state.establishedLocations);
+  const itemMap = buildCanonicalMap(state.establishedItems);
+  const subplotMap = buildCanonicalMap(state.subplotColumns);
+
+  // Also index existing DB entities into canonical maps in case chapters are re-analyzed
+  for (const ent of existingEntities) {
+    const key = normalizeKey(ent.name);
+    if (ent.entity_type === 'character' && ent.first_chapter_number < chapterNumber) {
+      if (!seenCharMap.has(key)) seenCharMap.set(key, ent.name);
+    }
+    if (ent.entity_type === 'location' && ent.first_chapter_number < chapterNumber) {
+      if (!locationMap.has(key)) locationMap.set(key, ent.name);
+    }
+    if (ent.entity_type === 'item' && ent.first_chapter_number < chapterNumber) {
+      if (!itemMap.has(key)) itemMap.set(key, ent.name);
+    }
+  }
+
+  const entityUpserts = [];
+
+  // 1. Summary & Setting
+  const summaryAndSetting = {
+    chapterSummary: cleanLabel(rawAnalysis?.summaryAndSetting?.chapterSummary || ''),
+    timePeriod: cleanLabel(rawAnalysis?.summaryAndSetting?.timePeriod || ''),
+    atmosphere: cleanLabel(rawAnalysis?.summaryAndSetting?.atmosphere || ''),
+    backdrop: cleanLabel(rawAnalysis?.summaryAndSetting?.backdrop || ''),
+    visualPrompt: cleanLabel(rawAnalysis?.summaryAndSetting?.visualPrompt || ''),
+  };
+
+  const settingName = `Chapter ${chapterNumber} Setting`;
+  const existingSetting = entityLookup.get(`setting::${normalizeKey(settingName)}`);
+  entityUpserts.push({
+    entity_type: 'setting',
+    name: settingName,
+    first_chapter_number: chapterNumber,
+    visual_prompt: summaryAndSetting.visualPrompt || existingSetting?.visual_prompt || '',
+    metadata_json: {
+      chapterNumber,
+      chapterTitle: cleanLabel(chapterTitle),
+      timePeriod: summaryAndSetting.timePeriod,
+      atmosphere: summaryAndSetting.atmosphere,
+      backdrop: summaryAndSetting.backdrop,
+    },
+    preserveImage: Boolean(existingSetting?.image_url),
+  });
+
+  // 2. Plot & Central Conflict
+  const plotAndConflict = {
+    keyEvents: (Array.isArray(rawAnalysis?.plotAndConflict?.keyEvents)
+      ? rawAnalysis.plotAndConflict.keyEvents
+      : []
+    )
+      .map(cleanLabel)
+      .filter(Boolean),
+    centralConflict: cleanLabel(rawAnalysis?.plotAndConflict?.centralConflict || ''),
+    visualPrompt: cleanLabel(rawAnalysis?.plotAndConflict?.visualPrompt || ''),
+  };
+
+  const plotSceneName = `Chapter ${chapterNumber} Plot Scene`;
+  const existingPlotScene = entityLookup.get(`plot_scene::${normalizeKey(plotSceneName)}`);
+  entityUpserts.push({
+    entity_type: 'plot_scene',
+    name: plotSceneName,
+    first_chapter_number: chapterNumber,
+    visual_prompt: plotAndConflict.visualPrompt || existingPlotScene?.visual_prompt || '',
+    metadata_json: {
+      chapterNumber,
+      chapterTitle: cleanLabel(chapterTitle),
+      centralConflict: plotAndConflict.centralConflict,
+      keyEvents: plotAndConflict.keyEvents,
+    },
+    preserveImage: Boolean(existingPlotScene?.image_url),
+  });
+
+  // 3. Characters (deterministic isNew check)
+  const chapterSeenCharKeys = new Set();
+  const characters = [];
+
+  for (const rawChar of Array.isArray(rawAnalysis?.characters) ? rawAnalysis.characters : []) {
+    const rawName = cleanLabel(rawChar?.canonicalName);
+    if (!rawName) continue;
+    const key = normalizeKey(rawName);
+    if (chapterSeenCharKeys.has(key)) continue;
+    chapterSeenCharKeys.add(key);
+
+    const existing = entityLookup.get(`character::${key}`);
+    const canonicalName = existing?.name || seenCharMap.get(key) || rawName;
+
+    // Strictly true ONLY if the character has not appeared in any earlier chapter
+    const appearedBefore =
+      (existing && existing.first_chapter_number < chapterNumber) ||
+      (!existing && seenCharMap.has(key));
+    const isNew = !appearedBefore;
+
+    if (!seenCharMap.has(key)) {
+      seenCharMap.set(key, canonicalName);
+    }
+
+    const traits = (Array.isArray(rawChar?.traitsAndCharacteristics)
+      ? rawChar.traitsAndCharacteristics
+      : []
+    )
+      .map(cleanLabel)
+      .filter(Boolean);
+
+    const normalizedChar = {
+      canonicalName,
+      isNew,
+      nameEtymologyAndMeaning: cleanLabel(rawChar?.nameEtymologyAndMeaning || ''),
+      traitsAndCharacteristics: traits,
+      chapterSynopsis: cleanLabel(rawChar?.chapterSynopsis || ''),
+      visualPrompt: cleanLabel(rawChar?.visualPrompt || ''),
+    };
+    characters.push(normalizedChar);
+
+    const prevMeta = existing?.metadata_json && typeof existing.metadata_json === 'object'
+      ? existing.metadata_json
+      : {};
+    const prevAppearances = Array.isArray(prevMeta.appearances) ? prevMeta.appearances : [];
+    const appearances = Array.from(new Set([...prevAppearances, chapterNumber])).sort((a, b) => a - b);
+    const mergedTraits = Array.from(
+      new Set([...(Array.isArray(prevMeta.traits) ? prevMeta.traits : []), ...traits])
+    );
+    const chapterSynopses = {
+      ...(prevMeta.chapterSynopses || {}),
+      [chapterNumber]: normalizedChar.chapterSynopsis,
+    };
+
+    entityUpserts.push({
+      entity_type: 'character',
+      name: canonicalName,
+      first_chapter_number: existing
+        ? Math.min(existing.first_chapter_number, chapterNumber)
+        : chapterNumber,
+      visual_prompt:
+        existing?.visual_prompt && existing.first_chapter_number < chapterNumber
+          ? existing.visual_prompt
+          : normalizedChar.visualPrompt || existing?.visual_prompt || '',
+      metadata_json: {
+        nameEtymologyAndMeaning:
+          normalizedChar.nameEtymologyAndMeaning || prevMeta.nameEtymologyAndMeaning || '',
+        traits: mergedTraits,
+        appearances,
+        chapterSynopses,
+        latestSynopsis: normalizedChar.chapterSynopsis,
+      },
+      preserveImage: Boolean(existing?.image_url),
+    });
+  }
+
+  // 4. Important Locations
+  const chapterSeenLocKeys = new Set();
+  const importantLocations = [];
+
+  for (const rawLoc of Array.isArray(rawAnalysis?.importantLocations)
+    ? rawAnalysis.importantLocations
+    : []) {
+    const rawName = cleanLabel(rawLoc?.name);
+    if (!rawName) continue;
+    const key = normalizeKey(rawName);
+    if (chapterSeenLocKeys.has(key)) continue;
+    chapterSeenLocKeys.add(key);
+
+    const existing = entityLookup.get(`location::${key}`);
+    const canonicalName = existing?.name || locationMap.get(key) || rawName;
+    const isNew =
+      !((existing && existing.first_chapter_number < chapterNumber) ||
+        (!existing && locationMap.has(key)));
+
+    if (!locationMap.has(key)) {
+      locationMap.set(key, canonicalName);
+    }
+
+    const normalizedLoc = {
+      name: canonicalName,
+      isNew,
+      significance: cleanLabel(rawLoc?.significance || ''),
+      visualPrompt: cleanLabel(rawLoc?.visualPrompt || ''),
+    };
+    importantLocations.push(normalizedLoc);
+
+    const prevMeta = existing?.metadata_json && typeof existing.metadata_json === 'object'
+      ? existing.metadata_json
+      : {};
+    const appearances = Array.from(
+      new Set([...(Array.isArray(prevMeta.appearances) ? prevMeta.appearances : []), chapterNumber])
+    ).sort((a, b) => a - b);
+
+    entityUpserts.push({
+      entity_type: 'location',
+      name: canonicalName,
+      first_chapter_number: existing
+        ? Math.min(existing.first_chapter_number, chapterNumber)
+        : chapterNumber,
+      visual_prompt:
+        existing?.visual_prompt && existing.first_chapter_number < chapterNumber
+          ? existing.visual_prompt
+          : normalizedLoc.visualPrompt || existing?.visual_prompt || '',
+      metadata_json: {
+        significance: normalizedLoc.significance || prevMeta.significance || '',
+        chapterNotes: {
+          ...(prevMeta.chapterNotes || {}),
+          [chapterNumber]: normalizedLoc.significance,
+        },
+        appearances,
+      },
+      preserveImage: Boolean(existing?.image_url),
+    });
+  }
+
+  // 5. Important Items & Objects
+  const chapterSeenItemKeys = new Set();
+  const importantItems = [];
+
+  for (const rawItem of Array.isArray(rawAnalysis?.importantItems)
+    ? rawAnalysis.importantItems
+    : []) {
+    const rawName = cleanLabel(rawItem?.name);
+    if (!rawName) continue;
+    const key = normalizeKey(rawName);
+    if (chapterSeenItemKeys.has(key)) continue;
+    chapterSeenItemKeys.add(key);
+
+    const existing = entityLookup.get(`item::${key}`);
+    const canonicalName = existing?.name || itemMap.get(key) || rawName;
+    const isNew =
+      !((existing && existing.first_chapter_number < chapterNumber) ||
+        (!existing && itemMap.has(key)));
+
+    if (!itemMap.has(key)) {
+      itemMap.set(key, canonicalName);
+    }
+
+    const normalizedItem = {
+      name: canonicalName,
+      isNew,
+      functionAndSignificance: cleanLabel(rawItem?.functionAndSignificance || ''),
+      visualPrompt: cleanLabel(rawItem?.visualPrompt || ''),
+    };
+    importantItems.push(normalizedItem);
+
+    const prevMeta = existing?.metadata_json && typeof existing.metadata_json === 'object'
+      ? existing.metadata_json
+      : {};
+    const appearances = Array.from(
+      new Set([...(Array.isArray(prevMeta.appearances) ? prevMeta.appearances : []), chapterNumber])
+    ).sort((a, b) => a - b);
+
+    entityUpserts.push({
+      entity_type: 'item',
+      name: canonicalName,
+      first_chapter_number: existing
+        ? Math.min(existing.first_chapter_number, chapterNumber)
+        : chapterNumber,
+      visual_prompt:
+        existing?.visual_prompt && existing.first_chapter_number < chapterNumber
+          ? existing.visual_prompt
+          : normalizedItem.visualPrompt || existing?.visual_prompt || '',
+      metadata_json: {
+        functionAndSignificance:
+          normalizedItem.functionAndSignificance || prevMeta.functionAndSignificance || '',
+        chapterNotes: {
+          ...(prevMeta.chapterNotes || {}),
+          [chapterNumber]: normalizedItem.functionAndSignificance,
+        },
+        appearances,
+      },
+      preserveImage: Boolean(existing?.image_url),
+    });
+  }
+
+  // 6. Running Themes
+  const chapterThemeKeys = new Set();
+  const runningThemes = [];
+  for (const rawTheme of Array.isArray(rawAnalysis?.runningThemes)
+    ? rawAnalysis.runningThemes
+    : []) {
+    const rawName = cleanLabel(rawTheme?.theme);
+    if (!rawName) continue;
+    const key = normalizeKey(rawName);
+    if (chapterThemeKeys.has(key)) continue;
+    chapterThemeKeys.add(key);
+
+    const canonicalTheme = themeMap.get(key) || rawName;
+    if (!themeMap.has(key)) {
+      themeMap.set(key, canonicalTheme);
+    }
+
+    runningThemes.push({
+      theme: canonicalTheme,
+      chapterDevelopment: cleanLabel(rawTheme?.chapterDevelopment || ''),
+    });
+  }
+
+  // 7. Plot Grid Updates
+  const plotGridCellMap = new Map();
+  for (const rawCell of Array.isArray(rawAnalysis?.plotGridUpdates)
+    ? rawAnalysis.plotGridUpdates
+    : []) {
+    const rawCol = cleanLabel(rawCell?.plotColumnName);
+    const summary = cleanLabel(rawCell?.summary);
+    if (!rawCol || !summary || summary === '—' || summary === '-') continue;
+
+    const isMain = Boolean(rawCell?.isMainPlot) || normalizeKey(rawCol) === 'main plot';
+    const canonicalCol = isMain
+      ? 'Main Plot'
+      : subplotMap.get(normalizeKey(rawCol)) || rawCol;
+
+    const colKey = normalizeKey(canonicalCol);
+    if (!subplotMap.has(colKey)) {
+      subplotMap.set(colKey, canonicalCol);
+    }
+
+    if (plotGridCellMap.has(colKey)) {
+      const existingCell = plotGridCellMap.get(colKey);
+      existingCell.summary = `${existingCell.summary} ${summary}`.trim();
+    } else {
+      plotGridCellMap.set(colKey, {
+        chapter_number: chapterNumber,
+        plot_column_name: canonicalCol,
+        is_main_plot: isMain,
+        summary,
+      });
+    }
+  }
+
+  const plotGridUpdates = Array.from(plotGridCellMap.values());
+
+  const nextRollingState = sanitizeRollingState({
+    seenCharacters: Array.from(seenCharMap.values()),
+    runningThemes: Array.from(themeMap.values()),
+    establishedLocations: Array.from(locationMap.values()),
+    establishedItems: Array.from(itemMap.values()),
+    subplotColumns: Array.from(subplotMap.values()),
+  });
+
+  const normalizedAnalysis = {
+    summaryAndSetting,
+    plotAndConflict,
+    characters,
+    importantLocations,
+    importantItems,
+    runningThemes,
+    plotGridUpdates: plotGridUpdates.map((cell) => ({
+      plotColumnName: cell.plot_column_name,
+      isMainPlot: cell.is_main_plot,
+      summary: cell.summary,
+    })),
+  };
+
+  return {
+    normalizedAnalysis,
+    nextRollingState,
+    entityUpserts,
+    plotGridCells: plotGridUpdates,
+  };
+}

@@ -1,0 +1,73 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  mergeChapters,
+  splitChapterAtIndex,
+  splitTextIntoChapters,
+} from '../src/utils/chapterSplitter.js';
+
+test('splitTextIntoChapters detects numbered chapters, Roman numerals, and Prologue/Epilogue', () => {
+  const manuscript = [
+    'PROLOGUE',
+    '',
+    'Snow fell silently over the old abbey before the bells rang out across the valley floor.',
+    'Everyone in the parish knew that winter would bring unwelcome travelers from the north.',
+    '',
+    'Chapter 1: The Stranger at the Gate',
+    '',
+    'At dawn a hooded rider knocked thrice upon the oak door and asked for shelter from the frost.',
+    'Brother Anselm unlatched the iron bolt with trembling hands and held up his tallow lantern.',
+    '',
+    'CHAPTER II',
+    'The Brass Key',
+    '',
+    'Inside the scriptorium lay a folio bound in dark leather with three broken crimson seals.',
+    'The traveler placed a tarnished brass key beside the candle and whispered a forgotten name.',
+    '',
+    'Epilogue',
+    '',
+    'Years later the bell tower still echoed with the promise sworn on that frozen morning.',
+    'No chronicler ever dared record the final page of the ledger.',
+  ].join('\n');
+
+  const chapters = splitTextIntoChapters(manuscript);
+  assert.equal(chapters.length, 4);
+  assert.equal(chapters[0].title, 'PROLOGUE');
+  assert.equal(chapters[1].title, 'Chapter 1: The Stranger at the Gate');
+  assert.equal(chapters[2].title, 'CHAPTER II: The Brass Key');
+  assert.equal(chapters[3].title, 'Epilogue');
+  assert.equal(chapters[0].chapter_number, 1);
+  assert.equal(chapters[3].chapter_number, 4);
+});
+
+test('mergeChapters combines adjacent chapters and renumbers cleanly', () => {
+  const initial = [
+    { id: 'a', chapter_number: 1, title: 'Ch 1', raw_text: 'First part.' },
+    { id: 'b', chapter_number: 2, title: 'Ch 2', raw_text: 'Second part.' },
+    { id: 'c', chapter_number: 3, title: 'Ch 3', raw_text: 'Third part.' },
+  ];
+
+  const merged = mergeChapters(initial, 0, 1);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].raw_text, 'First part.\n\nSecond part.');
+  assert.equal(merged[1].chapter_number, 2);
+  assert.equal(merged[1].title, 'Ch 3');
+});
+
+test('splitChapterAtIndex divides one chapter cleanly into two sequential chapters', () => {
+  const initial = [
+    {
+      id: 'a',
+      chapter_number: 1,
+      title: 'Chapter 1',
+      raw_text: 'Part one ends here.\n\nPart two begins right here.',
+    },
+  ];
+
+  const splitPoint = initial[0].raw_text.indexOf('Part two');
+  const result = splitChapterAtIndex(initial, 0, splitPoint);
+  assert.equal(result.length, 2);
+  assert.equal(result[0].raw_text, 'Part one ends here.');
+  assert.equal(result[1].raw_text, 'Part two begins right here.');
+  assert.equal(result[1].chapter_number, 2);
+});

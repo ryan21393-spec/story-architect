@@ -1,0 +1,382 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import sharp from 'sharp';
+import { createApp } from '../app.js';
+
+/**
+ * Lightweight in-memory Supabase query mock supporting the subset of
+ * PostgREST operations used by Story Architect routes.
+ */
+function createMockSupabaseService() {
+  const tables = {
+    books: [],
+    chapters: [],
+    entities: [],
+    plot_grid_cells: [],
+  };
+  const uploadedAssets = [];
+
+  function matchFilters(row, filters) {
+    return filters.every((f) => {
+      if (f.op === 'eq') return row[f.col] === f.val;
+      if (f.op === 'in') return f.val.includes(row[f.col]);
+      return true;
+    });
+  }
+
+  function makeBuilder(tableName) {
+    const state = {
+      action: 'select',
+      filters: [],
+      payload: null,
+      orderCol: null,
+      ascending: true,
+      single: false,
+    };
+
+    const builder = {
+      select() {
+        if (state.action === 'select') state.action = 'select';
+        return builder;
+      },
+      insert(rows) {
+        state.action = 'insert';
+        state.payload = Array.isArray(rows) ? rows : [rows];
+        return builder;
+      },
+      update(values) {
+        state.action = 'update';
+        state.payload = values;
+        return builder;
+      },
+      delete() {
+        state.action = 'delete';
+        return builder;
+      },
+      eq(col, val) {
+        state.filters.push({ op: 'eq', col, val });
+        return builder;
+      },
+      in(col, val) {
+        state.filters.push({ op: 'in', col, val });
+        return builder;
+      },
+      order(col, opts = {}) {
+        state.orderCol = col;
+        state.ascending = opts.ascending !== false;
+        return builder;
+      },
+      single() {
+        state.single = true;
+        return builder;
+      },
+      then(resolve, reject) {
+        try {
+          const store = tables[tableName];
+          let resultData = null;
+
+          if (state.action === 'insert') {
+            const created = state.payload.map((item) => ({
+              id: item.id || crypto.randomUUID(),
+              created_at: new Date().toISOString(),
+              ...item,
+            }));
+            store.push(...created);
+            resultData = created;
+          } else if (state.action === 'update') {
+            const matched = [];
+            for (const row of store) {
+              if (matchFilters(row, state.filters)) {
+                Object.assign(row, state.payload);
+                matched.push({ ...row });
+              }
+            }
+            resultData = matched;
+          } else if (state.action === 'delete') {
+            const kept = [];
+            const removed = [];
+            for (const row of store) {
+              if (matchFilters(row, state.filters)) {
+                removed.push(row);
+              } else {
+                kept.push(row);
+              }
+            }
+            tables[tableName] = kept;
+            // Cascade delete when deleting a book
+            if (tableName === 'books') {
+              const ids = new Set(removed.map((r) => r.id));
+              tables.chapters = tables.chapters.filter((c) => !ids.has(c.book_id));
+              tables.entities = tables.entities.filter((e) => !ids.has(e.book_id));
+              tables.plot_grid_cells = tables.plot_grid_cells.filter((p) => !ids.has(p.book_id));
+            }
+            resultData = removed;
+          } else {
+            resultData = store
+              .filter((row) => matchFilters(row, state.filters))
+              .map((row) => ({ ...row }));
+          }
+
+          if (state.orderCol && Array.isArray(resultData)) {
+            resultData.sort((a, b) => {
+              const av = a[state.orderCol];
+              const bv = b[state.orderCol];
+              if (av === bv) return 0;
+              const cmp = av < bv ? -1 : 1;
+              return state.ascending ? cmp : -cmp;
+            });
+          }
+
+          if (state.single) {
+            if (!resultData || resultData.length === 0) {
+              resolve({ data: null, error: { code: 'PGRST116', message: 'Not found' } });
+              return;
+            }
+            resolve({ data: resultData[0], error: null });
+            return;
+          }
+
+          resolve({ data: resultData, error: null });
+        } catch (err) {
+          reject(err);
+        }
+      },
+    };
+
+    return builder;
+  }
+
+  const client = {
+    from: (tableName) => makeBuilder(tableName),
+  };
+
+  return {
+    configured: true,
+    schema: 'story_architect',
+    bucketName: 'story-assets',
+    client,
+    tables,
+    uploadedAssets,
+    requireClient: () => client,
+    async uploadWebpAsset({ bookId, assetKey, webpBuffer }) {
+      uploadedAssets.push({ bookId, assetKey, bytes: webpBuffer.length, buffer: webpBuffer });
+      return {
+        path: `${bookId}/${assetKey}.webp`,
+        publicUrl: `https://mock.supabase.co/storage/v1/object/public/story-assets/${bookId}/${assetKey}.webp?v=1`,
+      };
+    },
+    async deleteBookAssets() {},
+  };
+}
+
+function createMockGeminiService() {
+  return {
+    configured: true,
+    textModel: 'gemini-2.5-flash',
+    imageModel: 'gemini-2.5-flash-image',
+    async analyzeChapter({ chapterNumber }) {
+      return {
+        summaryAndSetting: {
+          chapterSummary: `Summary for chapter ${chapterNumber}.`,
+          timePeriod: 'Autumn evening',
+          atmosphere: 'Mysterious',
+          backdrop: 'An old lighthouse',
+          visualPrompt: 'Stormy coastal lighthouse at dusk',
+        },
+        plotAndConflict: {
+          keyEvents: [`Event in chapter ${chapterNumber}`],
+          centralConflict: 'The lantern fails during a gale.',
+          visualPrompt: 'Keeper climbing spiral stairs with oil lamp',
+        },
+        characters: [
+          {
+            canonicalName: 'Clara Vance',
+            isNew: true,
+            nameEtymologyAndMeaning: 'Latin Clara meaning bright, clear.',
+            traitsAndCharacteristics: ['Steady', 'Resourceful'],
+            chapterSynopsis: `Clara investigates the signal in chapter ${chapterNumber}.`,
+            visualPrompt: 'Portrait of a steadfast maritime keeper in wool coat',
+          },
+        ],
+        importantLocations: [
+          {
+            name: 'Ashpoint Lighthouse',
+            significance: 'Beacon guarding the jagged reef.',
+            visualPrompt: 'Weathered granite lighthouse tower',
+          },
+        ],
+        importantItems: [
+          {
+            name: 'Brass Chronometer',
+            functionAndSignificance: 'Keeps the timing of the coded flashes.',
+            visualPrompt: 'Antique tarnished brass marine chronometer',
+          },
+        ],
+        runningThemes: [
+          {
+            theme: 'Vigilance Against Isolation',
+            chapterDevelopment: 'Duty sustains Clara through the storm.',
+          },
+        ],
+        plotGridUpdates: [
+          {
+            plotColumnName: 'Main Plot',
+            isMainPlot: true,
+            summary: `Lighthouse mystery advances in chapter ${chapterNumber}.`,
+          },
+          {
+            plotColumnName: 'Coded Signals',
+            isMainPlot: false,
+            summary: `A strange rhythm blinks from the horizon in chapter ${chapterNumber}.`,
+          },
+        ],
+      };
+    },
+    async generateImage() {
+      return sharp({
+        create: {
+          width: 1400,
+          height: 1000,
+          channels: 4,
+          background: { r: 43, g: 91, b: 78, alpha: 1 },
+        },
+      })
+        .png()
+        .toBuffer();
+    },
+  };
+}
+
+async function withServer(app, fn) {
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    await fn(baseUrl);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+test('End-to-end API flow: create book -> analyze chapters sequentially -> generate & upload WebP image', async () => {
+  const mockSupabase = createMockSupabaseService();
+  const mockGemini = createMockGeminiService();
+  const app = createApp({
+    config: {
+      nodeEnv: 'test',
+      supabaseSchema: 'story_architect',
+      supabaseBucketName: 'story-assets',
+      missingEnvVars: [],
+    },
+    supabaseService: mockSupabase,
+    geminiService: mockGemini,
+  });
+
+  await withServer(app, async (baseUrl) => {
+    // 1. Health check
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.status, 'ok');
+    assert.equal(health.schema, 'story_architect');
+    assert.equal(health.bucket, 'story-assets');
+
+    // 2. Create book with 2 chapters
+    const createRes = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'The Ashpoint Signal',
+        author: 'A. Mariner',
+        chapters: [
+          { title: 'Chapter 1: First Flash', raw_text: 'Rain lashed the lantern glass.' },
+          { title: 'Chapter 2: The Logbook', raw_text: 'Morning revealed footprints on the quay.' },
+        ],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    assert.equal(created.chapters.length, 2);
+    const bookId = created.book.id;
+
+    // 3. Analyze Chapter 1
+    const ch1Res = await fetch(`${baseUrl}/api/analyze-chapter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookId, chapterId: created.chapters[0].id }),
+    });
+    assert.equal(ch1Res.status, 200);
+    const ch1Data = await ch1Res.json();
+    assert.equal(ch1Data.chapter.status, 'completed');
+    assert.equal(ch1Data.chapter.analysis_json.characters[0].isNew, true);
+    assert.ok(ch1Data.entities.some((e) => e.entity_type === 'character' && e.name === 'Clara Vance'));
+    assert.ok(ch1Data.entities.some((e) => e.entity_type === 'setting'));
+    assert.ok(ch1Data.entities.some((e) => e.entity_type === 'plot_scene'));
+    assert.equal(ch1Data.plotGridCells.length, 2);
+
+    // 4. Generate AI image for Clara Vance (verifies real sharp WebP compression <= 1024px)
+    const claraEntity = ch1Data.entities.find(
+      (e) => e.entity_type === 'character' && e.name === 'Clara Vance'
+    );
+    const genRes = await fetch(`${baseUrl}/api/generate-image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entityId: claraEntity.id }),
+    });
+    assert.equal(genRes.status, 200);
+    const genData = await genRes.json();
+    assert.equal(genData.image.format, 'webp');
+    assert.ok(genData.image.width <= 1024);
+    assert.equal(genData.entity.is_custom_image, false);
+    assert.ok(genData.entity.image_url.includes('story-assets'));
+
+    // 5. Analyze Chapter 2 — Clara must have isNew=false AND keep her generated portrait
+    const ch2Res = await fetch(`${baseUrl}/api/analyze-chapter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookId, chapterId: created.chapters[1].id }),
+    });
+    assert.equal(ch2Res.status, 200);
+    const ch2Data = await ch2Res.json();
+    assert.equal(ch2Data.chapter.analysis_json.characters[0].isNew, false);
+    const claraAfterCh2 = ch2Data.entities.find((e) => e.id === claraEntity.id);
+    assert.equal(claraAfterCh2.image_url, genData.entity.image_url);
+
+    // 6. Upload custom PNG artwork via /api/upload-image -> compressed to WebP & is_custom_image=true
+    const customPng = await sharp({
+      create: {
+        width: 1200,
+        height: 800,
+        channels: 3,
+        background: { r: 180, g: 130, b: 50 },
+      },
+    })
+      .png()
+      .toBuffer();
+
+    const form = new FormData();
+    form.append('entityId', claraEntity.id);
+    form.append('image', new Blob([customPng], { type: 'image/png' }), 'custom-portrait.png');
+
+    const uploadRes = await fetch(`${baseUrl}/api/upload-image`, {
+      method: 'POST',
+      body: form,
+    });
+    assert.equal(uploadRes.status, 200);
+    const uploadData = await uploadRes.json();
+    assert.equal(uploadData.image.format, 'webp');
+    assert.equal(uploadData.image.width, 1024);
+    assert.equal(uploadData.entity.is_custom_image, true);
+
+    // 7. Bookshelf lists the saved book with accurate stats
+    const listRes = await fetch(`${baseUrl}/api/books`);
+    assert.equal(listRes.status, 200);
+    const listData = await listRes.json();
+    assert.equal(listData.books.length, 1);
+    assert.equal(listData.books[0].stats.completedChapters, 2);
+    assert.equal(listData.books[0].stats.totalChapters, 2);
+  });
+});

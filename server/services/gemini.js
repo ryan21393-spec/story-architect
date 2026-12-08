@@ -1,0 +1,358 @@
+import { GoogleGenAI, Type } from '@google/genai';
+
+export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    summaryAndSetting: {
+      type: Type.OBJECT,
+      description: 'Chapter overview, physical/temporal setting, atmosphere, and illustration prompt.',
+      properties: {
+        chapterSummary: {
+          type: Type.STRING,
+          description: 'Concise 2-4 sentence literary summary of what happens in this chapter.',
+        },
+        timePeriod: {
+          type: Type.STRING,
+          description: 'Time of day, season, era, or chronological anchor in the story.',
+        },
+        atmosphere: {
+          type: Type.STRING,
+          description: 'Mood, tone, sensory texture, and emotional tension of the chapter.',
+        },
+        backdrop: {
+          type: Type.STRING,
+          description: 'Primary physical environment and staging of the chapter.',
+        },
+        visualPrompt: {
+          type: Type.STRING,
+          description:
+            'Rich, atmospheric editorial illustration prompt capturing the setting, lighting, palette, and period details (no text overlays).',
+        },
+      },
+      required: ['chapterSummary', 'timePeriod', 'atmosphere', 'backdrop', 'visualPrompt'],
+    },
+    plotAndConflict: {
+      type: Type.OBJECT,
+      description: 'Core plot progression, central dramatic tension, and key scene visual prompt.',
+      properties: {
+        keyEvents: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Ordered bullet list of the decisive narrative beats in this chapter.',
+        },
+        centralConflict: {
+          type: Type.STRING,
+          description: 'The primary dramatic conflict, dilemma, or turning point in this chapter.',
+        },
+        visualPrompt: {
+          type: Type.STRING,
+          description:
+            'Cinematic book-illustration prompt depicting the chapter climax or pivotal scene (no text overlays).',
+        },
+      },
+      required: ['keyEvents', 'centralConflict', 'visualPrompt'],
+    },
+    characters: {
+      type: Type.ARRAY,
+      description: 'All significant characters appearing or meaningfully acting in this chapter.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          canonicalName: {
+            type: Type.STRING,
+            description:
+              'Canonical full name. MUST reuse the exact name from rollingState.seenCharacters if this character has appeared before.',
+          },
+          isNew: {
+            type: Type.BOOLEAN,
+            description:
+              'TRUE only if this is the character’s very first appearance in the entire book (not in rollingState.seenCharacters).',
+          },
+          nameEtymologyAndMeaning: {
+            type: Type.STRING,
+            description:
+              'Linguistic roots, cross-language etymology, and literary/symbolic meaning of the character’s given name and surname.',
+          },
+          traitsAndCharacteristics: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '3 to 6 concise personality, physical, or behavioral traits evidenced in the text.',
+          },
+          chapterSynopsis: {
+            type: Type.STRING,
+            description: 'What this character does, learns, or undergoes specifically in this chapter.',
+          },
+          visualPrompt: {
+            type: Type.STRING,
+            description:
+              'Detailed character portrait prompt grounded in textual descriptions (or traditional canonical portrayal for well-known classic works), framed as painterly book art with no text.',
+          },
+        },
+        required: [
+          'canonicalName',
+          'isNew',
+          'nameEtymologyAndMeaning',
+          'traitsAndCharacteristics',
+          'chapterSynopsis',
+          'visualPrompt',
+        ],
+      },
+    },
+    importantLocations: {
+      type: Type.ARRAY,
+      description: 'Notable named or recurring places featured in this chapter.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: {
+            type: Type.STRING,
+            description:
+              'Canonical location name. Reuse exact name from rollingState.establishedLocations if previously introduced.',
+          },
+          significance: {
+            type: Type.STRING,
+            description: 'Narrative, symbolic, or atmospheric importance of this place in the chapter.',
+          },
+          visualPrompt: {
+            type: Type.STRING,
+            description:
+              'Architectural or landscape illustration prompt capturing this place in painterly literary style (no text).',
+          },
+        },
+        required: ['name', 'significance', 'visualPrompt'],
+      },
+    },
+    importantItems: {
+      type: Type.ARRAY,
+      description: 'Significant objects, artifacts, documents, relics, or symbolic items in this chapter.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: {
+            type: Type.STRING,
+            description:
+              'Canonical item name. Reuse exact name from rollingState.establishedItems if previously introduced.',
+          },
+          functionAndSignificance: {
+            type: Type.STRING,
+            description: 'Plot utility, ownership, or thematic symbolism of the object.',
+          },
+          visualPrompt: {
+            type: Type.STRING,
+            description:
+              'Detailed still-life editorial illustration prompt for this object with dramatic lighting (no text).',
+          },
+        },
+        required: ['name', 'functionAndSignificance', 'visualPrompt'],
+      },
+    },
+    runningThemes: {
+      type: Type.ARRAY,
+      description: 'Active literary themes reinforced, introduced, or complicated in this chapter.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          theme: {
+            type: Type.STRING,
+            description:
+              'Concise theme title. Reuse existing wording from rollingState.runningThemes when continuing an established theme.',
+          },
+          chapterDevelopment: {
+            type: Type.STRING,
+            description: 'How this chapter advances, mirrors, or subverts the theme.',
+          },
+        },
+        required: ['theme', 'chapterDevelopment'],
+      },
+    },
+    plotGridUpdates: {
+      type: Type.ARRAY,
+      description:
+        'Plot threads advanced in this chapter. Always include Main Plot if it advances, plus any active Running Subplots.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          plotColumnName: {
+            type: Type.STRING,
+            description:
+              'Plot thread name. Use "Main Plot" for the primary storyline, or reuse an existing subplot name from rollingState.subplotColumns (or coin a concise new subplot column name if a distinct subplot begins).',
+          },
+          isMainPlot: {
+            type: Type.BOOLEAN,
+            description: 'True if this entry belongs to the Main Plot; false for a Running Subplot.',
+          },
+          summary: {
+            type: Type.STRING,
+            description: 'Crisp 1-2 sentence summary of how this specific plotline advanced in this chapter.',
+          },
+        },
+        required: ['plotColumnName', 'isMainPlot', 'summary'],
+      },
+    },
+  },
+  required: [
+    'summaryAndSetting',
+    'plotAndConflict',
+    'characters',
+    'importantLocations',
+    'importantItems',
+    'runningThemes',
+    'plotGridUpdates',
+  ],
+};
+
+function getAspectRatioForEntityType(entityType) {
+  switch (entityType) {
+    case 'character':
+      return '3:4';
+    case 'item':
+      return '1:1';
+    case 'setting':
+    case 'plot_scene':
+    case 'location':
+    default:
+      return '16:9';
+  }
+}
+
+export function createGeminiService(config) {
+  const ai = config.hasGeminiConfig
+    ? new GoogleGenAI({ apiKey: config.geminiApiKey })
+    : null;
+
+  function requireAi() {
+    if (!ai) {
+      const err = new Error(
+        'Gemini API is not configured. Set GEMINI_API_KEY in your environment variables.'
+      );
+      err.statusCode = 503;
+      throw err;
+    }
+    return ai;
+  }
+
+  return {
+    configured: config.hasGeminiConfig,
+    textModel: config.geminiTextModel,
+    imageModel: config.geminiImageModel,
+
+    async analyzeChapter({
+      bookTitle,
+      author,
+      chapterNumber,
+      chapterTitle,
+      chapterText,
+      rollingState,
+    }) {
+      const client = requireAi();
+
+      const systemInstruction = [
+        'You are a master literary scholar, narrative architect, and art director.',
+        'Analyze the provided chapter thoroughly and return strictly structured JSON adhering to the responseSchema.',
+        'Continuity Rules:',
+        '- Preserve exact canonical names from rollingState.seenCharacters, rollingState.establishedLocations, rollingState.establishedItems, rollingState.runningThemes, and rollingState.subplotColumns whenever an established entity, theme, or subplot recurs.',
+        '- Set characters[].isNew to true ONLY if the character does NOT appear in rollingState.seenCharacters.',
+        '- Provide insightful cross-linguistic Name Etymology & Meaning (tracing roots across Latin, Greek, Hebrew, Old English, French, Japanese, etc., as relevant, plus literary symbolism).',
+        '- Craft evocative, consistent visual prompts suitable for classic fine-art book illustrations (no watermarks, no embedded typography). For recognizable published classics, combine textual cues with canonical period-accurate visual portrayals.',
+        '- For plotGridUpdates, only include threads that genuinely advance in this chapter; reuse subplot column names rather than fragmenting one subplot into multiple columns.',
+      ].join('\n');
+
+      const prompt = [
+        `Book Title: ${bookTitle || 'Untitled Work'}`,
+        `Author: ${author || 'Unknown Author'}`,
+        `Chapter Number: ${chapterNumber}`,
+        `Chapter Title: ${chapterTitle || `Chapter ${chapterNumber}`}`,
+        '',
+        'Current Rolling Story State (from all preceding chapters):',
+        JSON.stringify(rollingState || {}, null, 2),
+        '',
+        '--- BEGIN CHAPTER TEXT ---',
+        chapterText,
+        '--- END CHAPTER TEXT ---',
+      ].join('\n');
+
+      const response = await client.models.generateContent({
+        model: config.geminiTextModel,
+        contents: prompt,
+        config: {
+          systemInstruction,
+          temperature: 0.3,
+          responseMimeType: 'application/json',
+          responseSchema: CHAPTER_ANALYSIS_RESPONSE_SCHEMA,
+        },
+      });
+
+      const rawText = response?.text;
+      if (!rawText) {
+        throw new Error('Gemini returned an empty response while analyzing the chapter.');
+      }
+
+      try {
+        return JSON.parse(rawText);
+      } catch (parseErr) {
+        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+        return JSON.parse(cleaned);
+      }
+    },
+
+    async generateImage({ prompt, entityType = 'setting', title = '' }) {
+      const client = requireAi();
+      const aspectRatio = getAspectRatioForEntityType(entityType);
+
+      const artDirection = [
+        'Fine editorial book illustration, painterly gouache and warm oil texture, cinematic chiaroscuro lighting, rich archival color palette, museum-grade detail, strictly no text, no letters, no labels, no watermarks.',
+        title ? `Subject: ${title}.` : '',
+        prompt,
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const modelId = config.geminiImageModel;
+
+      // Support Imagen models if configured via GEMINI_IMAGE_MODEL
+      if (/^imagen-/i.test(modelId)) {
+        const imgResponse = await client.models.generateImages({
+          model: modelId,
+          prompt: artDirection,
+          config: {
+            numberOfImages: 1,
+            aspectRatio,
+            outputMimeType: 'image/png',
+          },
+        });
+
+        const base64 = imgResponse?.generatedImages?.[0]?.image?.imageBytes;
+        if (!base64) {
+          throw new Error('Imagen did not return an image payload.');
+        }
+        return Buffer.from(base64, 'base64');
+      }
+
+      // Default: Gemini native image generation (gemini-2.5-flash-image)
+      const response = await client.models.generateContent({
+        model: modelId,
+        contents: artDirection,
+        config: {
+          responseModalities: ['IMAGE'],
+          imageConfig: {
+            aspectRatio,
+          },
+        },
+      });
+
+      const candidates = response?.candidates || [];
+      for (const candidate of candidates) {
+        const parts = candidate?.content?.parts || [];
+        for (const part of parts) {
+          if (part?.inlineData?.data) {
+            return Buffer.from(part.inlineData.data, 'base64');
+          }
+        }
+      }
+
+      throw new Error(
+        `Model "${modelId}" completed without returning image bytes. Try adjusting the visual prompt or check model access.`
+      );
+    },
+  };
+}
