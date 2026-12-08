@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
@@ -76,24 +76,24 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
           additionalNames: {
             type: Type.ARRAY,
             description:
-              'All additional names, courtesy names (字 zì), baby/milk names (乳名/小名), art names/sobriquets (号 hào), titles, or aliases this character is known by (in the text or canonical tradition). Return [] if none.',
+              'Every additional name by which this character is known—carefully checking both the text (e.g. "styled X", "courtesy name X", "milk/childhood/boy name Y", "formerly Z", titles, epithets) and canonical literary tradition. Include courtesy names (字 zì), milk/baby names (乳名/小名), sobriquets/art names (号 hào), former names, and titles. Use [] ONLY if verified none exist.',
             items: {
               type: Type.OBJECT,
               properties: {
                 name: {
                   type: Type.STRING,
                   description:
-                    'The additional name (e.g., courtesy name, milk/baby name, sobriquet, or alias).',
+                    'The additional name, courtesy name, milk/baby name, sobriquet, former name, or title.',
                 },
                 nameType: {
                   type: Type.STRING,
                   description:
-                    'Classification such as "Courtesy Name (字)", "Milk / Baby Name (乳名)", "Sobriquet / Art Name (号)", "Title / Epithet", or "Alias / Nickname".',
+                    'Exact category such as "Courtesy Name (字)", "Milk / Baby Name (乳名)", "Former / Original Name", "Sobriquet / Art Name (号)", "Title / Epithet", or "Alias / Nickname".',
                 },
                 etymologyAndMeaning: {
                   type: Type.STRING,
                   description:
-                    'Full linguistic etymology, character roots, and literary/symbolic meaning of this additional name—analyzed with the same depth as the primary name.',
+                    'Full cross-linguistic etymology, character roots (e.g. Hanzi characters and literal meanings), and literary symbolism of this additional name—analyzed with the same scholarly depth as the primary name.',
                 },
               },
               required: ['name', 'nameType', 'etymologyAndMeaning'],
@@ -281,7 +281,7 @@ export function createGeminiService(config) {
         '- Check rollingState.characterAliases so that if a character is addressed by a courtesy name, milk name, title, or alias, you consolidate them under their existing canonicalName rather than creating a duplicate character.',
         '- Set characters[].isNew to true ONLY if the character does NOT appear in rollingState.seenCharacters (nor under any alias in rollingState.characterAliases).',
         '- Provide insightful cross-linguistic Name Etymology & Meaning (tracing roots across Chinese/Hanzi, Latin, Greek, Hebrew, Old English, French, Japanese, etc., as relevant, plus literary symbolism).',
-        '- For EVERY character, inspect whether they are known by additional names (such as Chinese courtesy names / 字 zì, baby or milk names / 乳名 / 小名, art names / sobriquets / 号 hào, titles, or aliases—whether mentioned in this chapter or canonically part of the character in known literature). Record every additional name in additionalNames[] with its nameType and a full etymologyAndMeaning analysis matching the depth of their primary name. Return [] if none.',
+        '- For EVERY character, scan their introduction and dialogue carefully for additional names—especially phrases like "styled ...", "courtesy name ...", "whose style was ...", "childhood/milk/baby/pet/boy name ...", "formerly named ...", "also called ...", or titles/epithets. For Chinese literature and historical classics, capture every courtesy name (字 zì), milk/baby name (乳名/小名), former name, art name (号 hào), and title (for example: Liu Bei -> Xuande; Guan Yu -> Yunchang, Changsheng; Zhang Fei -> Yide; Cao Cao -> Mengde, Aman), using both textual cues and canonical knowledge. Analyze each additional name in additionalNames[] with full Hanzi/linguistic etymology and literary meaning.',
         '- Craft evocative, consistent visual prompts suitable for classic fine-art book illustrations (no watermarks, no embedded typography). For recognizable published classics, combine textual cues with canonical period-accurate visual portrayals.',
         '- For plotGridUpdates, only include threads that genuinely advance in this chapter; reuse subplot column names rather than fragmenting one subplot into multiple columns.',
       ].join('\n');
@@ -310,14 +310,22 @@ export function createGeminiService(config) {
         '--- END CHAPTER TEXT ---',
       ].join('\n');
 
+      const generateConfig = {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: CHAPTER_ANALYSIS_RESPONSE_SCHEMA,
+      };
+
+      if (/^gemini-3/i.test(config.geminiTextModel)) {
+        generateConfig.thinkingConfig = {
+          thinkingLevel: ThinkingLevel.MEDIUM,
+        };
+      }
+
       const response = await client.models.generateContent({
         model: config.geminiTextModel,
         contents: prompt,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: CHAPTER_ANALYSIS_RESPONSE_SCHEMA,
-        },
+        config: generateConfig,
       });
 
       const rawText = response?.text;
