@@ -208,6 +208,12 @@ export default function App() {
     await runSequentialQueue(activeBook.id, queue);
   }, [activeBook?.id, chapters, isAnalyzingSequential, runSequentialQueue]);
 
+  const handleReanalyzeAll = useCallback(async () => {
+    if (!activeBook?.id || isAnalyzingSequential) return;
+    const queue = [...chapters].sort((a, b) => a.chapter_number - b.chapter_number);
+    await runSequentialQueue(activeBook.id, queue);
+  }, [activeBook?.id, chapters, isAnalyzingSequential, runSequentialQueue]);
+
   const handleStopSequentialAnalysis = () => {
     stopRunnerRef.current = true;
   };
@@ -427,6 +433,7 @@ export default function App() {
               analysisError={analysisError}
               onStartSequentialAnalysis={handleStartSequentialAnalysis}
               onStopSequentialAnalysis={handleStopSequentialAnalysis}
+              onReanalyzeAll={handleReanalyzeAll}
               onAnalyzeSingleChapter={handleAnalyzeSingleChapter}
               busyImageIds={busyImageIds}
               uploadingImageIds={uploadingImageIds}

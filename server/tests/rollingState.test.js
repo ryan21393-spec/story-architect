@@ -452,3 +452,77 @@ test('reconcileChapterAnalysis enforces point-in-time titles and creates charact
   assert.equal(priorOnly.characterAliases.Mengde, 'Cao Cao');
   assert.equal(priorOnly.characterAliases['Prime Minister'], undefined);
 });
+
+test('reconcileChapterAnalysis discards legacy undated additionalNames entries instead of defaulting to Chapter 1', () => {
+  const legacyEntities = [
+    {
+      id: 'ent-cao-cao',
+      entity_type: 'character',
+      name: 'Cao Cao',
+      first_chapter_number: 1,
+      metadata_json: {
+        additionalNames: [
+          { name: 'Mengde', nameType: 'Courtesy Name', etymologyAndMeaning: 'Virtue', firstChapterNumber: 1 },
+          { name: 'Prime Minister', nameType: 'Title', etymologyAndMeaning: 'Legacy undated title' },
+        ],
+      },
+    },
+  ];
+
+  const reanalyzedCh3 = reconcileChapterAnalysis({
+    previousRollingState: {
+      seenCharacters: ['Cao Cao'],
+      characterAliases: { Mengde: 'Cao Cao' },
+      runningThemes: [],
+      establishedLocations: [],
+      establishedItems: [],
+      subplotColumns: [],
+    },
+    existingEntities: legacyEntities,
+    chapterNumber: 3,
+    chapterTitle: 'The Assassination Plot',
+    rawAnalysis: {
+      summaryAndSetting: {
+        chapterSummary: 'Cao Cao flees the capital.',
+        timePeriod: 'Late Han',
+        atmosphere: 'Tense',
+        backdrop: 'Luoyang',
+        visualPrompt: 'Moonlit road outside Luoyang',
+      },
+      plotAndConflict: {
+        keyEvents: ['Cao Cao flees Dong Zhuo.'],
+        centralConflict: 'Failed assassination attempt.',
+        visualPrompt: 'Rider galloping through mist',
+      },
+      characters: [
+        {
+          canonicalName: 'Cao Cao',
+          isNew: false,
+          nameEtymologyAndMeaning: 'Cao surname',
+          additionalNames: [
+            { name: 'Mengde', nameType: 'Courtesy Name', etymologyAndMeaning: 'Virtue' },
+          ],
+          traitsAndCharacteristics: ['Decisive'],
+          chapterSynopsis: 'Escapes Luoyang after failing to slay Dong Zhuo.',
+          visualPrompt: 'Young Han officer in travel cloak',
+        },
+      ],
+      importantLocations: [],
+      importantItems: [],
+      runningThemes: [],
+      plotGridUpdates: [],
+    },
+  });
+
+  const caoCaoUpsert = reanalyzedCh3.entityUpserts.find(
+    (e) => e.entity_type === 'character' && e.name === 'Cao Cao'
+  );
+  assert.ok(caoCaoUpsert);
+  const keptNames = caoCaoUpsert.metadata_json.additionalNames.map((n) => n.name);
+  assert.deepEqual(keptNames, ['Mengde']);
+  assert.equal(caoCaoUpsert.metadata_json.additionalNames[0].firstChapterNumber, 1);
+
+  const normalizedNames = reanalyzedCh3.normalizedAnalysis.characters[0].additionalNames.map((n) => n.name);
+  assert.deepEqual(normalizedNames, ['Mengde']);
+});
+

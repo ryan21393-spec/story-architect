@@ -1,4 +1,4 @@
-import { CheckCircle2, Loader2, Play, Plus, Square } from 'lucide-react';
+import { CheckCircle2, Loader2, Play, Plus, RefreshCw, Square } from 'lucide-react';
 
 export function AnalysisRunnerBar({
   chapters,
@@ -7,6 +7,7 @@ export function AnalysisRunnerBar({
   errorMessage,
   onStartSequential,
   onStopSequential,
+  onReanalyzeAll,
   onOpenAddChapter,
 }) {
   const total = chapters.length;
@@ -55,6 +56,27 @@ export function AnalysisRunnerBar({
             >
               <Plus size={14} />
               Add Next Chapter
+            </button>
+          )}
+
+          {!isRunning && completed > 0 && pendingOrError.length === 0 && onReanalyzeAll && (
+            <button
+              type="button"
+              id="runner-reanalyze-all-btn"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    `Re-analyze all ${total} sections sequentially from Chapter 1? Existing portraits and custom artwork will be preserved.`
+                  )
+                ) {
+                  onReanalyzeAll();
+                }
+              }}
+              title="Re-run all sections sequentially from the beginning (preserves existing portraits)"
+            >
+              <RefreshCw size={14} />
+              Re-analyze All
             </button>
           )}
 

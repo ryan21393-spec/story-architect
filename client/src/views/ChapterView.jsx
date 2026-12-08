@@ -42,6 +42,7 @@ export function ChapterView({
   analysisError,
   onStartSequentialAnalysis,
   onStopSequentialAnalysis,
+  onReanalyzeAll,
   onAnalyzeSingleChapter,
   busyImageIds,
   uploadingImageIds,
@@ -201,6 +202,7 @@ export function ChapterView({
         errorMessage={analysisError}
         onStartSequential={onStartSequentialAnalysis}
         onStopSequential={onStopSequentialAnalysis}
+        onReanalyzeAll={onReanalyzeAll}
         onOpenAddChapter={onOpenAddChapter}
       />
 
@@ -463,18 +465,16 @@ export function ChapterView({
                       : `Ch. ${activeVariant.first_chapter_number}+ Look`
                     : '';
 
-                  // Combine chapter's additionalNames with prior-chapter names (firstChapterNumber <= current chapter)
-                  // so future titles (e.g., Prime Minister in Ch. 14) NEVER leak onto earlier chapters.
+                  // Combine chapter's additionalNames with prior-chapter names that have an explicit
+                  // firstChapterNumber <= current chapter so future titles NEVER leak onto earlier chapters.
                   const priorKnownNames = (
                     Array.isArray(baseEntity?.metadata_json?.additionalNames)
                       ? baseEntity.metadata_json.additionalNames
                       : []
-                  ).filter(
-                    (entry) =>
-                      (Number(entry?.firstChapterNumber) ||
-                        baseEntity?.first_chapter_number ||
-                        1) <= Number(chapter.chapter_number)
-                  );
+                  ).filter((entry) => {
+                    const fc = Number(entry?.firstChapterNumber);
+                    return Number.isFinite(fc) && fc > 0 && fc <= Number(chapter.chapter_number);
+                  });
                   const chapterNames = Array.isArray(ch.additionalNames) ? ch.additionalNames : [];
                   const combinedNamesMap = new Map();
                   for (const item of [...priorKnownNames, ...chapterNames]) {

@@ -72,20 +72,17 @@ function buildCanonicalMap(list) {
   return map;
 }
 
-function mergeAdditionalNames(
-  existingList = [],
-  incomingList = [],
-  chapterNumber = 1,
-  defaultFirstChapter = 1
-) {
+function mergeAdditionalNames(existingList = [], incomingList = [], chapterNumber = 1) {
   const byKey = new Map();
 
   for (const entry of existingList || []) {
     const name = cleanLabel(entry?.name);
     if (!name) continue;
-    const entryChapter = Number(entry?.firstChapterNumber) || defaultFirstChapter;
-    // When re-analyzing `chapterNumber`, let the fresh incoming list replace entries that originated in `chapterNumber`
-    if (entryChapter === chapterNumber) continue;
+    const entryChapter = Number(entry?.firstChapterNumber);
+    // Discard legacy entries without an explicit firstChapterNumber AND entries originating in `chapterNumber`
+    if (!Number.isFinite(entryChapter) || entryChapter <= 0 || entryChapter === chapterNumber) {
+      continue;
+    }
     const key = normalizeKey(name);
     byKey.set(key, {
       name,
@@ -370,13 +367,14 @@ export function reconcileChapterAnalysis({
     const mergedAdditionalNames = mergeAdditionalNames(
       Array.isArray(prevMeta.additionalNames) ? prevMeta.additionalNames : [],
       rawAdditional,
-      chapterNumber,
-      existing?.first_chapter_number || chapterNumber
+      chapterNumber
     );
 
     // Knowledge known as of `chapterNumber` (excludes any titles/aliases discovered in later chapters)
     const knownNamesUpToChapter = mergedAdditionalNames.filter(
-      (entry) => (Number(entry.firstChapterNumber) || 1) <= chapterNumber
+      (entry) =>
+        Number.isFinite(Number(entry.firstChapterNumber)) &&
+        Number(entry.firstChapterNumber) <= chapterNumber
     );
 
     // Register additional names known up to this chapter in aliasToCanonical
