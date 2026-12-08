@@ -1,11 +1,111 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { normalizeTextLineEndings, splitTextIntoChapters } from '../chapterSplitter.js';
+import {
+  normalizeTextLineEndings,
+  splitPdfPagesByCenteredBoldHeadings,
+  splitTextIntoChapters,
+} from '../chapterSplitter.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+function resolveFontFlags(page, styles, fontName) {
+  let isBold = false;
+  let isItalic = false;
+
+  const styleInfo = styles?.[fontName];
+  const styleFamily = String(styleInfo?.fontFamily || '');
+  if (/bold|black|heavy|demi|semibold|extrabold/i.test(styleFamily)) {
+    isBold = true;
+  }
+  if (/italic|oblique/i.test(styleFamily)) {
+    isItalic = true;
+  }
+
+  try {
+    if (page?.commonObjs?.has(fontName)) {
+      const fontObj = page.commonObjs.get(fontName);
+      const pdfFontName = String(fontObj?.name || fontObj?.loadedName || '');
+      const cssWeight = Number(fontObj?.cssFontInfo?.fontWeight);
+      if (
+        fontObj?.bold === true ||
+        (Number.isFinite(cssWeight) && cssWeight >= 600) ||
+        /bold|black|heavy|demi|semibold|extrabold|medi(?:um)?|-bd\b/i.test(pdfFontName)
+      ) {
+        isBold = true;
+      }
+      if (
+        fontObj?.italic === true ||
+        Number(fontObj?.cssFontInfo?.italicAngle || 0) !== 0 ||
+        /italic|oblique|-it\b/i.test(pdfFontName)
+      ) {
+        isItalic = true;
+      }
+    }
+  } catch {
+    // Font metadata lookup is best-effort
+  }
+
+  return { isBold, isItalic };
+}
+
+function finalizeReconstructedLine(spans, page, styles) {
+  if (!spans || spans.length === 0) return null;
+
+  const ordered = [...spans].sort((a, b) => a.x - b.x);
+  const text = ordered
+    .map((s) => s.str)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return null;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let totalChars = 0;
+  let boldChars = 0;
+  let italicChars = 0;
+  let fontSizeWeighted = 0;
+  const fontCharCounts = new Map();
+
+  for (const s of ordered) {
+    const len = s.str.trim().length || 1;
+    minX = Math.min(minX, s.x);
+    maxX = Math.max(maxX, s.x + Math.max(0, s.width));
+    totalChars += len;
+    fontSizeWeighted += s.fontSize * len;
+
+    if (s.fontName) {
+      fontCharCounts.set(s.fontName, (fontCharCounts.get(s.fontName) || 0) + len);
+      const flags = resolveFontFlags(page, styles, s.fontName);
+      if (flags.isBold) boldChars += len;
+      if (flags.isItalic) italicChars += len;
+    }
+  }
+
+  let primaryFontName = '';
+  let maxCount = -1;
+  for (const [fname, count] of fontCharCounts.entries()) {
+    if (count > maxCount) {
+      maxCount = count;
+      primaryFontName = fname;
+    }
+  }
+
+  return {
+    text,
+    minX: Number.isFinite(minX) ? minX : 0,
+    maxX: Number.isFinite(maxX) ? maxX : 0,
+    y: ordered[0].y,
+    fontSize: totalChars > 0 ? fontSizeWeighted / totalChars : 12,
+    isBold: totalChars > 0 && boldChars / totalChars >= 0.5,
+    isItalic: totalChars > 0 && italicChars / totalChars >= 0.5,
+    fontName: primaryFontName,
+  };
+}
+
 /**
- * Extracts text from a PDF client-side via pdfjs-dist and splits into chapters.
+ * Extracts text (and optionally layout/font metadata) from a PDF client-side via pdfjs-dist
+ * and splits into chapters.
  */
 export async function parsePdfFile(file, onProgress, options = {}) {
   const arrayBuffer = await file.arrayBuffer();
@@ -22,45 +122,87 @@ export async function parsePdfFile(file, onProgress, options = {}) {
     // Metadata is optional
   }
 
+  const useLayoutDetection = options.chapterDetectionMode === 'centered-bold-top';
   const pageTexts = [];
+  const structuredPages = [];
+
   for (let pageNum = 1; pageNum <= pdf.numPages; pageNum += 1) {
     if (typeof onProgress === 'function') {
       onProgress(`Reading PDF page ${pageNum} of ${pdf.numPages}…`);
     }
     const page = await pdf.getPage(pageNum);
+    const viewport = useLayoutDetection ? page.getViewport({ scale: 1 }) : null;
     const textContent = await page.getTextContent();
+
+    if (useLayoutDetection) {
+      // Load font objects into page.commonObjs when any font on this page is not yet resolved
+      const hasUnresolvedFont = (textContent.items || []).some(
+        (it) => it?.fontName && !page.commonObjs.has(it.fontName)
+      );
+      if (hasUnresolvedFont) {
+        await page.getOperatorList().catch(() => null);
+      }
+    }
 
     // Group items by vertical position to reconstruct natural line breaks
     const lines = [];
-    let currentLine = [];
+    let currentSpans = [];
     let lastY = null;
 
-    for (const item of textContent.items) {
+    for (const item of textContent.items || []) {
       const str = item.str || '';
-      const y = item.transform ? Math.round(item.transform[5]) : null;
+      const tx = item.transform || [12, 0, 0, 12, 0, 0];
+      const x = Number(tx[4]) || 0;
+      const y = Number.isFinite(tx[5]) ? Math.round(tx[5]) : null;
+      const fontSize = Math.hypot(tx[0] || 0, tx[1] || 0) || Number(item.height) || 12;
+
       if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
-        lines.push(currentLine.join(' ').replace(/\s+/g, ' ').trim());
-        currentLine = [];
+        const finalized = finalizeReconstructedLine(currentSpans, page, textContent.styles);
+        if (finalized) lines.push(finalized);
+        currentSpans = [];
       }
+
       if (str.trim()) {
-        currentLine.push(str);
+        currentSpans.push({
+          str,
+          x,
+          y: y ?? lastY ?? 0,
+          width: Number(item.width) || 0,
+          fontSize,
+          fontName: item.fontName || '',
+        });
       }
+
       if (item.hasEOL) {
-        lines.push(currentLine.join(' ').replace(/\s+/g, ' ').trim());
-        currentLine = [];
+        const finalized = finalizeReconstructedLine(currentSpans, page, textContent.styles);
+        if (finalized) lines.push(finalized);
+        currentSpans = [];
         lastY = null;
       } else if (y !== null) {
         lastY = y;
       }
     }
 
-    if (currentLine.length > 0) {
-      lines.push(currentLine.join(' ').replace(/\s+/g, ' ').trim());
+    if (currentSpans.length > 0) {
+      const finalized = finalizeReconstructedLine(currentSpans, page, textContent.styles);
+      if (finalized) lines.push(finalized);
     }
 
-    const cleanedPage = lines.filter(Boolean).join('\n');
-    if (cleanedPage) {
-      pageTexts.push(cleanedPage);
+    if (lines.length > 0) {
+      // Ensure top-to-bottom visual reading order (higher y first) when using layout detection
+      const orderedLines = useLayoutDetection
+        ? [...lines].sort((a, b) => (b.y ?? 0) - (a.y ?? 0))
+        : lines;
+
+      pageTexts.push(orderedLines.map((l) => l.text).join('\n'));
+      if (useLayoutDetection) {
+        structuredPages.push({
+          pageNumber: pageNum,
+          pageWidth: viewport?.width || 612,
+          pageHeight: viewport?.height || 792,
+          lines: orderedLines,
+        });
+      }
     }
   }
 
@@ -73,9 +215,13 @@ export async function parsePdfFile(file, onProgress, options = {}) {
 
   const chapters = options.singleChapterPerFile
     ? [{ id: `pdf-ch-${Date.now()}`, chapter_number: 1, title: '', raw_text: fullText }]
-    : splitTextIntoChapters(fullText, {
-        allowFallbackSplit: options.allowFallbackSplit !== false,
-      });
+    : useLayoutDetection
+      ? splitPdfPagesByCenteredBoldHeadings(structuredPages, {
+          allowFallbackSplit: options.allowFallbackSplit !== false,
+        })
+      : splitTextIntoChapters(fullText, {
+          allowFallbackSplit: options.allowFallbackSplit !== false,
+        });
 
   return {
     title,

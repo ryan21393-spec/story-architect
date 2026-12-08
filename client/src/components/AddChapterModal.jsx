@@ -20,6 +20,7 @@ import {
   getNextLogicalChapterTitle,
   splitTextIntoChapters,
 } from '../utils/chapterSplitter.js';
+import { PdfDetectionModeControl } from './PdfDetectionModeControl.jsx';
 
 export function AddChapterModal({
   bookTitle,
@@ -30,6 +31,8 @@ export function AddChapterModal({
   const suggestedTitle = getNextLogicalChapterTitle(existingChapters);
 
   const [mode, setMode] = useState('paste'); // 'paste' | 'file'
+  const [chapterDetectionMode, setChapterDetectionMode] = useState('standard');
+  const [lastFiles, setLastFiles] = useState([]);
   const [title, setTitle] = useState(suggestedTitle);
   const [rawText, setRawText] = useState('');
   const [parsedList, setParsedList] = useState(null); // null when pasting single, or array from file/multi-split
@@ -38,15 +41,21 @@ export function AddChapterModal({
   const [savingMode, setSavingMode] = useState(''); // '' | 'save' | 'analyze'
   const fileInputRef = useRef(null);
 
-  const handleFilesSelected = async (fileList) => {
+  const handleFilesSelected = async (fileList, overrideMode = null) => {
     const files = Array.from(fileList || []).filter(Boolean);
     if (files.length === 0) return;
+    const activeMode = overrideMode || chapterDetectionMode;
+    setLastFiles(files);
     setError('');
     setParsingStatus(
       files.length === 1 ? `Reading "${files[0].name}"…` : `Reading ${files.length} files…`
     );
     try {
-      const parsed = await parseMultipleUploadedFiles(files, (msg) => setParsingStatus(msg));
+      const parsed = await parseMultipleUploadedFiles(
+        files,
+        (msg) => setParsingStatus(msg),
+        { chapterDetectionMode: activeMode }
+      );
       const list = (parsed.chapters || []).map((ch, idx) => ({
         title:
           parsed.chapters.length === 1 && ch.title === 'Chapter 1'
@@ -256,6 +265,21 @@ export function AddChapterModal({
             </>
           ) : (
             <div>
+              <PdfDetectionModeControl
+                compact
+                value={chapterDetectionMode}
+                disabled={busy}
+                onChange={(nextMode) => {
+                  setChapterDetectionMode(nextMode);
+                  if (
+                    parsedList &&
+                    lastFiles.length === 1 &&
+                    lastFiles[0]?.name?.toLowerCase().endsWith('.pdf')
+                  ) {
+                    handleFilesSelected(lastFiles, nextMode);
+                  }
+                }}
+              />
               {!parsedList ? (
                 <div
                   className="upload-dropzone"

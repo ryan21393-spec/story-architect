@@ -89,6 +89,7 @@ export async function parseUploadedFile(file, onProgress, options = {}) {
     options.allowFallbackSplit !== undefined
       ? Boolean(options.allowFallbackSplit)
       : !looksLikeSingleChapterFilename(file.name);
+  const chapterDetectionMode = options.chapterDetectionMode || 'standard';
 
   const lower = file.name.toLowerCase();
   let parsed;
@@ -98,6 +99,7 @@ export async function parseUploadedFile(file, onProgress, options = {}) {
     parsed = await parsePdfFile(file, onProgress, {
       singleChapterPerFile,
       allowFallbackSplit,
+      chapterDetectionMode,
     });
   } else if (lower.endsWith('.docx')) {
     const { parseDocxFile } = await import('./parseDocx.js');
@@ -157,14 +159,14 @@ export async function parseUploadedFile(file, onProgress, options = {}) {
  * When multiple files are selected (e.g. chapter1.pdf .. chapter30.pdf),
  * each file is kept intact as a single chapter named after its formatted filename.
  */
-export async function parseMultipleUploadedFiles(fileList, onProgress) {
+export async function parseMultipleUploadedFiles(fileList, onProgress, options = {}) {
   const orderedFiles = sortChapterFiles(Array.from(fileList || []).filter(Boolean));
   if (orderedFiles.length === 0) {
     throw new Error('No files selected.');
   }
 
   if (orderedFiles.length === 1) {
-    return parseUploadedFile(orderedFiles[0], onProgress);
+    return parseUploadedFile(orderedFiles[0], onProgress, options);
   }
 
   const combinedChapters = [];

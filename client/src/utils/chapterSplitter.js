@@ -341,3 +341,290 @@ export function splitChapterAtIndex(chapters, chapterIndex, splitCharIndex) {
   ];
   return renumberChapters(next);
 }
+
+function normalizeHeaderFooterKey(text) {
+  return String(text || '')
+    .trim()
+    .replace(/\d+/g, '#')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function isBarePageNumberLine(text) {
+  const t = String(text || '').trim();
+  return /^(?:page\s+)?(?:\d{1,4}|[ivxlcdm]{1,6})$/i.test(t);
+}
+
+function computeMedian(numbers, fallback = 12) {
+  const valid = (numbers || []).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+  if (valid.length === 0) return fallback;
+  const mid = Math.floor(valid.length / 2);
+  return valid.length % 2 === 1 ? valid[mid] : (valid[mid - 1] + valid[mid]) / 2;
+}
+
+/**
+ * Splits structured PDF pages into chapters when chapter titles appear centered
+ * and bold at the top of pages without explicit "Chapter N" numbering (e.g. Jurassic Park).
+ *
+ * @param {Array<{
+ *   pageNumber: number,
+ *   pageWidth: number,
+ *   pageHeight: number,
+ *   lines: Array<{
+ *     text: string,
+ *     minX: number,
+ *     maxX: number,
+ *     y: number,
+ *     fontSize: number,
+ *     isBold: boolean,
+ *     isItalic?: boolean,
+ *     fontName?: string,
+ *   }>
+ * }>} pages
+ * @param {{ allowFallbackSplit?: boolean }} [options]
+ */
+export function splitPdfPagesByCenteredBoldHeadings(pages = [], { allowFallbackSplit = true } = {}) {
+  const validPages = (pages || []).filter((p) => Array.isArray(p?.lines) && p.lines.length > 0);
+  if (validPages.length === 0) return [];
+
+  // 1. Detect repeated running headers/footers across pages (e.g., book title / author / page numbers)
+  const topBottomCounts = new Map();
+  for (const page of validPages) {
+    const seenOnPage = new Set();
+    const candidates = [
+      ...page.lines.slice(0, 2),
+      ...page.lines.slice(-2),
+    ];
+    for (const line of candidates) {
+      const key = normalizeHeaderFooterKey(line?.text);
+      if (!key || seenOnPage.has(key)) continue;
+      if (isSpecialSectionTitle(line?.text)) continue;
+      seenOnPage.add(key);
+      topBottomCounts.set(key, (topBottomCounts.get(key) || 0) + 1);
+    }
+  }
+
+  const repeatedThreshold = Math.max(3, Math.floor(validPages.length * 0.2));
+  const repeatedRunningKeys = new Set();
+  for (const [key, count] of topBottomCounts.entries()) {
+    if (count >= repeatedThreshold) {
+      repeatedRunningKeys.add(key);
+    }
+  }
+
+  const cleanedPages = validPages.map((page) => {
+    const trimmedLines = [...page.lines];
+    // Strip running header/page number from top (at most 2 lines)
+    for (let k = 0; k < 2 && trimmedLines.length > 0; k += 1) {
+      const top = trimmedLines[0];
+      const topKey = normalizeHeaderFooterKey(top.text);
+      if (isBarePageNumberLine(top.text) || repeatedRunningKeys.has(topKey)) {
+        trimmedLines.shift();
+      } else {
+        break;
+      }
+    }
+    // Strip running footer/page number from bottom (at most 2 lines)
+    for (let k = 0; k < 2 && trimmedLines.length > 0; k += 1) {
+      const bottom = trimmedLines[trimmedLines.length - 1];
+      const bottomKey = normalizeHeaderFooterKey(bottom.text);
+      if (isBarePageNumberLine(bottom.text) || repeatedRunningKeys.has(bottomKey)) {
+        trimmedLines.pop();
+      } else {
+        break;
+      }
+    }
+    return {
+      ...page,
+      lines: trimmedLines,
+    };
+  }).filter((p) => p.lines.length > 0);
+
+  // 2. Compute dominant prose font metrics and typical prose column bounds across the book
+  const proseFontSizes = [];
+  const proseLefts = [];
+  const proseRights = [];
+  const fontCharCounts = new Map();
+
+  for (const page of cleanedPages) {
+    for (const line of page.lines) {
+      const len = String(line.text || '').trim().length;
+      if (line.fontName) {
+        fontCharCounts.set(line.fontName, (fontCharCounts.get(line.fontName) || 0) + len);
+      }
+      if (len >= 40) {
+        if (line.fontSize > 0) proseFontSizes.push(line.fontSize);
+        if (Number.isFinite(line.minX)) proseLefts.push(line.minX);
+        if (Number.isFinite(line.maxX)) proseRights.push(line.maxX);
+      }
+    }
+  }
+
+  const bodyFontSize = computeMedian(proseFontSizes, 11);
+  const defaultLeft = computeMedian(proseLefts, 72);
+  const defaultRight = computeMedian(proseRights, 540);
+  let bodyFontName = '';
+  let maxFontChars = -1;
+  for (const [fname, count] of fontCharCounts.entries()) {
+    if (count > maxFontChars) {
+      maxFontChars = count;
+      bodyFontName = fname;
+    }
+  }
+
+  const isCenteredBoldHeadingCandidate = (line, page, pageLeft, pageRight) => {
+    const text = cleanHeadingTitle(line?.text);
+    if (!text || text.length < 2 || text.length > 100) return false;
+    if (/[,;]$/.test(text)) return false;
+    if (/^[*•—–\-_=~]+$/.test(text)) return false;
+    if (/^(?:table of contents|contents)$/i.test(text)) return false;
+
+    const words = text.split(/\s+/);
+    if (/[.!?]$/.test(text) && words.length >= 6) return false;
+
+    const pageWidth = page.pageWidth || 612;
+    const pageHeight = page.pageHeight || 792;
+    const colLeft = Number.isFinite(pageLeft) ? pageLeft : defaultLeft;
+    const colRight = Number.isFinite(pageRight) ? pageRight : defaultRight;
+    const colWidth = Math.max(200, colRight - colLeft);
+    const colCenterX = (colLeft + colRight) / 2;
+    const pageCenterX = pageWidth / 2;
+
+    // Must sit in the upper portion of the page (PDF y=0 is bottom of page)
+    if (Number.isFinite(line.y) && pageHeight > 0 && line.y < pageHeight * 0.5) {
+      return false;
+    }
+
+    // Must be horizontally centered and noticeably narrower/indented vs. full-width prose
+    const minX = Number(line.minX);
+    const maxX = Number(line.maxX);
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX) || maxX <= minX) {
+      return false;
+    }
+    const lineWidth = maxX - minX;
+    const lineCenterX = (minX + maxX) / 2;
+
+    if (lineWidth > Math.max(colWidth * 0.8, pageWidth * 0.7)) {
+      return false;
+    }
+
+    const distToCenter = Math.min(
+      Math.abs(lineCenterX - pageCenterX),
+      Math.abs(lineCenterX - colCenterX)
+    );
+    const centerTolerance = Math.max(24, pageWidth * 0.095);
+    if (distToCenter > centerTolerance) {
+      return false;
+    }
+
+    // Reject left-aligned lines that happen to end near page center without left indentation
+    const leftIndentFromBody = minX - colLeft;
+    const rightSpaceFromBody = colRight - maxX;
+    const isBalancedOrIndented =
+      leftIndentFromBody >= Math.max(18, colWidth * 0.06) ||
+      Math.abs(leftIndentFromBody - rightSpaceFromBody) <= Math.max(24, pageWidth * 0.07);
+    if (!isBalancedOrIndented) {
+      return false;
+    }
+
+    // Bold or clearly heavier/larger non-italic display heading
+    const hasBoldSignal = Boolean(line.isBold);
+    const hasLargerDisplayFont =
+      !line.isItalic && Number(line.fontSize) >= bodyFontSize * 1.12;
+    const hasDistinctHeadingFont =
+      !line.isItalic &&
+      Boolean(bodyFontName) &&
+      Boolean(line.fontName) &&
+      line.fontName !== bodyFontName &&
+      Number(line.fontSize) >= bodyFontSize * 0.98 &&
+      !/^[a-z]/.test(text);
+
+    return hasBoldSignal || hasLargerDisplayFont || hasDistinctHeadingFont;
+  };
+
+  // 3. Scan top of each page for centered bold headings
+  const sections = [];
+  let currentSection = null;
+  let preambleLines = [];
+
+  for (const page of cleanedPages) {
+    const pageProseLines = page.lines.filter((l) => String(l.text || '').trim().length >= 40);
+    const pageLeft =
+      pageProseLines.length > 0
+        ? Math.min(...pageProseLines.map((l) => l.minX).filter(Number.isFinite))
+        : defaultLeft;
+    const pageRight =
+      pageProseLines.length > 0
+        ? Math.max(...pageProseLines.map((l) => l.maxX).filter(Number.isFinite))
+        : defaultRight;
+
+    // Skip Table of Contents pages (many short lines with virtually no prose)
+    const isTocPage =
+      /^(?:table of contents|contents)$/i.test(cleanHeadingTitle(page.lines[0]?.text)) ||
+      (page.lines.length >= 6 && pageProseLines.length === 0 && page.lines.every((l) => l.text.length < 75));
+    if (isTocPage) {
+      continue;
+    }
+
+    const firstLine = page.lines[0];
+    const secondLine = page.lines[1];
+
+    if (firstLine && isCenteredBoldHeadingCandidate(firstLine, page, pageLeft, pageRight)) {
+      let headingTitle = cleanHeadingTitle(firstLine.text);
+      let bodyStartIdx = 1;
+
+      // Combine 2-line centered bold headings (e.g., "FIRST ITERATION" / "In the Mist")
+      if (
+        secondLine &&
+        isCenteredBoldHeadingCandidate(secondLine, page, pageLeft, pageRight) &&
+        (!Number.isFinite(firstLine.y) ||
+          !Number.isFinite(secondLine.y) ||
+          Math.abs(firstLine.y - secondLine.y) <= Math.max(28, bodyFontSize * 2.8))
+      ) {
+        const subTitle = cleanHeadingTitle(secondLine.text);
+        if (subTitle && subTitle.toLowerCase() !== headingTitle.toLowerCase()) {
+          headingTitle = `${headingTitle}: ${subTitle}`;
+          bodyStartIdx = 2;
+        }
+      }
+
+      if (currentSection) {
+        sections.push(currentSection);
+      } else if (countWords(preambleLines.join('\n')) >= 80) {
+        sections.push({
+          title: 'Opening / Prologue',
+          bodyLines: preambleLines,
+        });
+      }
+
+      currentSection = {
+        title: headingTitle,
+        bodyLines: page.lines.slice(bodyStartIdx).map((l) => l.text),
+      };
+    } else if (currentSection) {
+      currentSection.bodyLines.push(...page.lines.map((l) => l.text));
+    } else {
+      preambleLines.push(...page.lines.map((l) => l.text));
+    }
+  }
+
+  if (currentSection) {
+    sections.push(currentSection);
+  }
+
+  const nonEmptyChapters = sections
+    .map((sec) => ({
+      title: sec.title,
+      raw_text: normalizeTextLineEndings(sec.bodyLines.join('\n')),
+    }))
+    .filter((ch) => ch.raw_text.length > 0);
+
+  if (nonEmptyChapters.length === 0) {
+    const fallbackText = normalizeTextLineEndings(
+      cleanedPages.map((p) => p.lines.map((l) => l.text).join('\n')).join('\n\n')
+    );
+    return splitTextIntoChapters(fallbackText, { allowFallbackSplit });
+  }
+
+  return renumberChapters(nonEmptyChapters);
+}

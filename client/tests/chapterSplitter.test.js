@@ -5,6 +5,7 @@ import {
   getNextLogicalChapterTitle,
   mergeChapters,
   splitChapterAtIndex,
+  splitPdfPagesByCenteredBoldHeadings,
   splitTextIntoChapters,
 } from '../src/utils/chapterSplitter.js';
 import {
@@ -143,3 +144,128 @@ test('splitChapterAtIndex divides one chapter cleanly into two sequential chapte
   assert.equal(result[1].raw_text, 'Part two begins right here.');
   assert.equal(result[1].chapter_number, 2);
 });
+
+test('splitPdfPagesByCenteredBoldHeadings splits on unnumbered bold centered top headings and ignores running headers/epigraphs', () => {
+  const pageWidth = 612;
+  const pageHeight = 792;
+  const proseLine = (text, y) => ({
+    text,
+    minX: 72,
+    maxX: 540,
+    y,
+    fontSize: 11,
+    isBold: false,
+    fontName: 'BodySerif',
+  });
+  const runningHeader = (text) => ({
+    text,
+    minX: 246,
+    maxX: 366,
+    y: 745,
+    fontSize: 9,
+    isBold: false,
+    fontName: 'BodySerif',
+  });
+  const centeredBoldTop = (text, y = 685) => ({
+    text,
+    minX: 246,
+    maxX: 366,
+    y,
+    fontSize: 14,
+    isBold: true,
+    fontName: 'DisplayBold',
+  });
+
+  const pages = [
+    // TOC page should be skipped
+    {
+      pageNumber: 1,
+      pageWidth,
+      pageHeight,
+      lines: [
+        centeredBoldTop('Table of Contents', 700),
+        { text: 'In the Mist', minX: 72, maxX: 160, y: 650, fontSize: 11, isBold: false },
+        { text: 'The Island', minX: 72, maxX: 160, y: 630, fontSize: 11, isBold: false },
+        { text: 'Control', minX: 72, maxX: 160, y: 610, fontSize: 11, isBold: false },
+        { text: 'Version 4.4', minX: 72, maxX: 160, y: 590, fontSize: 11, isBold: false },
+        { text: 'Tour', minX: 72, maxX: 160, y: 570, fontSize: 11, isBold: false },
+      ],
+    },
+    // Chapter 1: Centered bold top title "In the Mist"
+    {
+      pageNumber: 2,
+      pageWidth,
+      pageHeight,
+      lines: [
+        runningHeader('JURASSIC PARK'),
+        centeredBoldTop('In the Mist', 685),
+        proseLine('The tropical rain drummed steadily upon the tin roof of the Bahia Anasco clinic.', 620),
+        proseLine('Ed Regis paced the veranda while waiting for the helicopter to clear the ridge.', 600),
+        { text: '1', minX: 300, maxX: 312, y: 45, fontSize: 9, isBold: false },
+      ],
+    },
+    // Continuation page of "In the Mist": top centered non-bold italic quote must NOT split
+    {
+      pageNumber: 3,
+      pageWidth,
+      pageHeight,
+      lines: [
+        runningHeader('JURASSIC PARK'),
+        {
+          text: 'Chaos finds a way through every barrier.',
+          minX: 180,
+          maxX: 432,
+          y: 685,
+          fontSize: 11,
+          isBold: false,
+          isItalic: true,
+          fontName: 'BodyItalic',
+        },
+        proseLine('Later that evening Dr. Roberta Carter examined the torn tissue samples under magnification.', 620),
+        { text: '2', minX: 300, maxX: 312, y: 45, fontSize: 9, isBold: false },
+      ],
+    },
+    // Chapter 2: Centered bold top title "Control"
+    {
+      pageNumber: 4,
+      pageWidth,
+      pageHeight,
+      lines: [
+        runningHeader('JURASSIC PARK'),
+        centeredBoldTop('Control', 685),
+        // Left-aligned bold subheading later on page must NOT start a separate chapter
+        { text: 'Bunkers and Mainframes', minX: 72, maxX: 230, y: 640, fontSize: 12, isBold: true, fontName: 'DisplayBold' },
+        proseLine('Inside the subterranean control room, rows of green monitors tracked motion sensors across Sector 4.', 600),
+        { text: '3', minX: 300, maxX: 312, y: 45, fontSize: 9, isBold: false },
+      ],
+    },
+    // Chapter 3: Centered bold top title "Version 4.4"
+    {
+      pageNumber: 5,
+      pageWidth,
+      pageHeight,
+      lines: [
+        runningHeader('JURASSIC PARK'),
+        centeredBoldTop('Version 4.4', 685),
+        proseLine('John Arnold leaned closer to the terminal as the automated animal census finished tallying.', 620),
+        { text: '4', minX: 300, maxX: 312, y: 45, fontSize: 9, isBold: false },
+      ],
+    },
+  ];
+
+  const chapters = splitPdfPagesByCenteredBoldHeadings(pages);
+  assert.deepEqual(
+    chapters.map((c) => ({ num: c.chapter_number, title: c.title })),
+    [
+      { num: 1, title: 'In the Mist' },
+      { num: 2, title: 'Control' },
+      { num: 3, title: 'Version 4.4' },
+    ]
+  );
+  assert.match(chapters[0].raw_text, /Bahia Anasco clinic/);
+  assert.match(chapters[0].raw_text, /Dr\. Roberta Carter/);
+  assert.ok(!chapters[0].raw_text.includes('JURASSIC PARK'));
+  assert.match(chapters[1].raw_text, /Bunkers and Mainframes/);
+  assert.match(chapters[2].raw_text, /automated animal census/);
+});
+

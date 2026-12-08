@@ -12,9 +12,13 @@ import {
 } from '../utils/parsers/index.js';
 import { splitTextIntoChapters } from '../utils/chapterSplitter.js';
 import { ChapterReviewModal } from '../components/ChapterReviewModal.jsx';
+import { PdfDetectionModeControl } from '../components/PdfDetectionModeControl.jsx';
 
 export function UploadView({ onBookSaved, onCancel }) {
   const [mode, setMode] = useState('file'); // 'file' | 'paste'
+  const [chapterDetectionMode, setChapterDetectionMode] = useState('standard'); // 'standard' | 'centered-bold-top'
+  const [lastUploadedFiles, setLastUploadedFiles] = useState([]);
+  const [reparsingMode, setReparsingMode] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [parsingStatus, setParsingStatus] = useState('');
   const [parseError, setParseError] = useState('');
@@ -36,18 +40,52 @@ export function UploadView({ onBookSaved, onCancel }) {
     if (files.length === 0) return;
     setParseError('');
     setSaveError('');
+    setLastUploadedFiles(files);
     setParsingStatus(
       files.length === 1
         ? `Inspecting "${files[0].name}"…`
         : `Inspecting ${files.length} chapter files…`
     );
     try {
-      const parsed = await parseMultipleUploadedFiles(files, (msg) => setParsingStatus(msg));
+      const parsed = await parseMultipleUploadedFiles(
+        files,
+        (msg) => setParsingStatus(msg),
+        { chapterDetectionMode }
+      );
       setReviewDraft(parsed);
     } catch (err) {
       setParseError(err.message || 'Could not parse the selected file(s).');
     } finally {
       setParsingStatus('');
+    }
+  };
+
+  const handleSwitchDetectionMode = async (nextMode) => {
+    setChapterDetectionMode(nextMode);
+    if (
+      lastUploadedFiles.length !== 1 ||
+      !lastUploadedFiles[0].name.toLowerCase().endsWith('.pdf')
+    ) {
+      return;
+    }
+    setReparsingMode(true);
+    setSaveError('');
+    try {
+      const parsed = await parseMultipleUploadedFiles(lastUploadedFiles, null, {
+        chapterDetectionMode: nextMode,
+      });
+      setReviewDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              chapters: parsed.chapters,
+            }
+          : parsed
+      );
+    } catch (err) {
+      setSaveError(err.message || 'Could not re-split PDF with the selected format.');
+    } finally {
+      setReparsingMode(false);
     }
   };
 
@@ -144,11 +182,17 @@ export function UploadView({ onBookSaved, onCancel }) {
       {parseError && <div className="banner banner-error">{parseError}</div>}
 
       {mode === 'file' ? (
-        <div
-          className={`upload-dropzone ${dragging ? 'dragging' : ''}`}
-          onClick={() => !parsingStatus && fileInputRef.current?.click()}
-          onDragOver={(e) => {
-            e.preventDefault();
+        <>
+          <PdfDetectionModeControl
+            value={chapterDetectionMode}
+            onChange={setChapterDetectionMode}
+            disabled={Boolean(parsingStatus)}
+          />
+          <div
+            className={`upload-dropzone ${dragging ? 'dragging' : ''}`}
+            onClick={() => !parsingStatus && fileInputRef.current?.click()}
+            onDragOver={(e) => {
+              e.preventDefault();
             setDragging(true);
           }}
           onDragLeave={() => setDragging(false)}
@@ -199,6 +243,7 @@ export function UploadView({ onBookSaved, onCancel }) {
             }}
           />
         </div>
+        </>
       ) : (
         <div className="form-panel">
           <div className="form-row-2">
@@ -263,6 +308,15 @@ export function UploadView({ onBookSaved, onCancel }) {
           initialTitle={reviewDraft.title}
           initialAuthor={reviewDraft.author}
           initialChapters={reviewDraft.chapters}
+          chapterDetectionMode={chapterDetectionMode}
+          reparsingMode={reparsingMode}
+          onChangeDetectionMode={
+            mode === 'file' &&
+            lastUploadedFiles.length === 1 &&
+            lastUploadedFiles[0]?.name?.toLowerCase().endsWith('.pdf')
+              ? handleSwitchDetectionMode
+              : undefined
+          }
           saving={savingBook}
           error={saveError}
           onCancel={() => !savingBook && setReviewDraft(null)}

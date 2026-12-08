@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowDownToLine,
@@ -20,11 +20,15 @@ import {
   renumberChapters,
   splitChapterAtIndex,
 } from '../utils/chapterSplitter.js';
+import { PdfDetectionModeControl } from './PdfDetectionModeControl.jsx';
 
 export function ChapterReviewModal({
   initialTitle,
   initialAuthor,
   initialChapters,
+  chapterDetectionMode = 'standard',
+  onChangeDetectionMode,
+  reparsingMode = false,
   saving,
   error,
   onCancel,
@@ -36,6 +40,12 @@ export function ChapterReviewModal({
   const [expandedId, setExpandedId] = useState(chapters[0]?.id || null);
   const [splitHint, setSplitHint] = useState('');
   const textareaRefs = useRef({});
+
+  useEffect(() => {
+    const next = renumberChapters(initialChapters || []);
+    setChapters(next);
+    setExpandedId(next[0]?.id || null);
+  }, [initialChapters]);
 
   const totalWords = chapters.reduce((acc, ch) => acc + countWords(ch.raw_text), 0);
 
@@ -121,6 +131,20 @@ export function ChapterReviewModal({
         <div className="modal-body">
           {error && <div className="banner banner-error">{error}</div>}
           {splitHint && <div className="banner banner-warning">{splitHint}</div>}
+
+          {onChangeDetectionMode && (
+            <PdfDetectionModeControl
+              compact
+              value={chapterDetectionMode}
+              onChange={onChangeDetectionMode}
+              disabled={saving || reparsingMode}
+              label={
+                reparsingMode
+                  ? 'Re-scanning PDF page formatting…'
+                  : 'Switch PDF Chapter Detection Format'
+              }
+            />
+          )}
 
           <div className="form-row-2">
             <div className="field-group">
