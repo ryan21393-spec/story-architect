@@ -6,8 +6,12 @@ export function loadEnvConfig(env = process.env) {
   const port = Number.parseInt(env.PORT || '3001', 10) || 3001;
   const nodeEnv = env.NODE_ENV || 'development';
   const geminiApiKey = (env.GEMINI_API_KEY || '').trim();
-  const geminiTextModel = (env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash').trim();
-  const geminiImageModel = (env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image').trim();
+  const geminiTextModel = (
+    env.GEMINI_MODEL ||
+    env.GEMINI_TEXT_MODEL ||
+    'gemini-3.5-flash-lite'
+  ).trim();
+  const geminiImageModel = (env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-lite-image').trim();
   const supabaseUrl = (env.SUPABASE_URL || '').trim();
   const supabaseServiceRoleKey = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   const supabaseBucketName = (env.SUPABASE_BUCKET_NAME || 'story-assets').trim();

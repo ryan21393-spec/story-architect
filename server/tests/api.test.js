@@ -174,8 +174,8 @@ function createMockSupabaseService() {
 function createMockGeminiService() {
   return {
     configured: true,
-    textModel: 'gemini-2.5-flash',
-    imageModel: 'gemini-2.5-flash-image',
+    textModel: 'gemini-3.5-flash-lite',
+    imageModel: 'gemini-3.1-flash-lite-image',
     async analyzeChapter({ chapterNumber }) {
       return {
         summaryAndSetting: {

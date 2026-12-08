@@ -31,8 +31,8 @@ Copy `.env.example` to `.env` for local development and configure the same varia
 | --- | --- | --- | --- |
 | `PORT` | No | `3001` | Port bound by Express (automatically provided by Render). |
 | `GEMINI_API_KEY` | Yes | — | Google Gemini API key used by `@google/genai` on the backend. |
-| `GEMINI_TEXT_MODEL` | No | `gemini-2.5-flash` | Gemini model used for structured chapter analysis. |
-| `GEMINI_IMAGE_MODEL` | No | `gemini-2.5-flash-image` | Gemini (or Imagen) model used for visual card artwork generation. |
+| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Gemini model used for structured chapter analysis (`GEMINI_TEXT_MODEL` also supported). |
+| `GEMINI_IMAGE_MODEL` | No | `gemini-3.1-flash-lite-image` | Current Gemini (or Imagen) model used for visual card artwork generation. |
 | `SUPABASE_URL` | Yes | — | Your Supabase project URL (`https://<ref>.supabase.co`). |
 | `SUPABASE_SERVICE_ROLE_KEY` | Yes | — | Supabase Service Role key (used **strictly** on the Express backend). |
 | `SUPABASE_BUCKET_NAME` | No | `story-assets` | Public Supabase Storage bucket for compressed `.webp` artwork. |

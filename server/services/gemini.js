@@ -276,7 +276,6 @@ export function createGeminiService(config) {
         contents: prompt,
         config: {
           systemInstruction,
-          temperature: 0.3,
           responseMimeType: 'application/json',
           responseSchema: CHAPTER_ANALYSIS_RESPONSE_SCHEMA,
         },
@@ -328,7 +327,7 @@ export function createGeminiService(config) {
         return Buffer.from(base64, 'base64');
       }
 
-      // Default: Gemini native image generation (gemini-2.5-flash-image)
+      // Default: Gemini native image generation (gemini-3.1-flash-lite-image)
       const response = await client.models.generateContent({
         model: modelId,
         contents: artDirection,
