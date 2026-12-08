@@ -1,10 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  getChapterDisplayInfo,
+  getNextLogicalChapterTitle,
   mergeChapters,
   splitChapterAtIndex,
   splitTextIntoChapters,
 } from '../src/utils/chapterSplitter.js';
+
+test('getChapterDisplayInfo labels Prologue without calling it Chapter 1 and numbers following chapters from 1', () => {
+  const chapters = [
+    { id: 'p', chapter_number: 1, title: 'Prologue' },
+    { id: 'c1', chapter_number: 2, title: 'The Arrival' },
+    { id: 'c2', chapter_number: 3, title: 'Chapter 2: The Ball' },
+  ];
+
+  const prologueInfo = getChapterDisplayInfo(chapters[0], chapters);
+  assert.equal(prologueInfo.isPrologue, true);
+  assert.equal(prologueInfo.shortCode, 'PR');
+  assert.equal(prologueInfo.badgeLabel, 'Prologue');
+  assert.equal(prologueInfo.dropdownLabel, 'Prologue');
+
+  const ch1Info = getChapterDisplayInfo(chapters[1], chapters);
+  assert.equal(ch1Info.isPrologue, false);
+  assert.equal(ch1Info.shortCode, '01');
+  assert.equal(ch1Info.badgeLabel, 'Ch. 1');
+  assert.equal(ch1Info.dropdownLabel, 'Ch. 1: The Arrival');
+
+  const ch2Info = getChapterDisplayInfo(chapters[2], chapters);
+  assert.equal(ch2Info.shortCode, '02');
+  assert.equal(ch2Info.dropdownLabel, 'Chapter 2: The Ball');
+
+  assert.equal(getNextLogicalChapterTitle([chapters[0]]), 'Chapter 1');
+  assert.equal(getNextLogicalChapterTitle(chapters), 'Chapter 3');
+});
 
 test('splitTextIntoChapters detects numbered chapters, Roman numerals, and Prologue/Epilogue', () => {
   const manuscript = [

@@ -98,10 +98,14 @@ export async function parseKindleFile(file, onProgress) {
     }
 
     if (extracted.length === 1) {
+      const split = splitTextIntoChapters(extracted[0].raw_text);
+      if (split.length === 1 && split[0].title === 'Chapter 1' && extracted[0].title) {
+        split[0].title = extracted[0].title;
+      }
       return {
         title,
         author,
-        chapters: splitTextIntoChapters(extracted[0].raw_text),
+        chapters: split,
       };
     }
 

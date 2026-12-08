@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Compass, MapPin, Package, Search, Users } from 'lucide-react';
 import { VisualCard } from '../components/VisualCard.jsx';
+import { getChapterDisplayInfo } from '../utils/chapterSplitter.js';
 
 export function EntityIndexView({
   mode, // 'characters' | 'world'
@@ -123,6 +124,10 @@ export function EntityIndexView({
             const appearances = Array.isArray(meta.appearances)
               ? meta.appearances
               : [entity.first_chapter_number];
+            const debutChapter = chapterByNumber.get(entity.first_chapter_number);
+            const debutLabel = debutChapter
+              ? getChapterDisplayInfo(debutChapter, chapters).badgeLabel
+              : `Ch. ${entity.first_chapter_number}`;
 
             return (
               <VisualCard
@@ -135,7 +140,7 @@ export function EntityIndexView({
                     : entity.entity_type === 'location'
                       ? 'Location'
                       : 'Item / Object'
-                } · Debut Ch. ${entity.first_chapter_number}`}
+                } · Debut ${debutLabel}`}
                 entityType={entity.entity_type}
                 visualPrompt={entity.visual_prompt}
                 generating={busyImageIds.has(entity.id)}
@@ -172,15 +177,18 @@ export function EntityIndexView({
                   <div className="chapter-chip-list">
                     {appearances.map((chNum) => {
                       const target = chapterByNumber.get(chNum);
+                      const chipLabel = target
+                        ? getChapterDisplayInfo(target, chapters).badgeLabel
+                        : `Ch. ${chNum}`;
                       return (
                         <button
                           key={chNum}
                           type="button"
                           className="chapter-jump-chip"
                           onClick={() => onJumpToChapterNumber(chNum)}
-                          title={target ? target.title : `Jump to Chapter ${chNum}`}
+                          title={target ? target.title : `Jump to ${chipLabel}`}
                         >
-                          Ch. {chNum}
+                          {chipLabel}
                         </button>
                       );
                     })}

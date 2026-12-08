@@ -378,5 +378,33 @@ test('End-to-end API flow: create book -> analyze chapters sequentially -> gener
     assert.equal(listData.books.length, 1);
     assert.equal(listData.books[0].stats.completedChapters, 2);
     assert.equal(listData.books[0].stats.totalChapters, 2);
+
+    // 8. Rename Chapter 1 to Prologue via PATCH /api/books/:bookId/chapters/:chapterId
+    const renameRes = await fetch(
+      `${baseUrl}/api/books/${bookId}/chapters/${created.chapters[0].id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Prologue' }),
+      }
+    );
+    assert.equal(renameRes.status, 200);
+    const renameData = await renameRes.json();
+    assert.equal(renameData.chapter.title, 'Prologue');
+
+    // 9. Append a new chapter via POST /api/books/:bookId/chapters
+    const appendRes = await fetch(`${baseUrl}/api/books/${bookId}/chapters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chapters: [{ title: 'Chapter 2: The Reef', raw_text: 'A lantern bobbed in the surf.' }],
+      }),
+    });
+    assert.equal(appendRes.status, 201);
+    const appendData = await appendRes.json();
+    assert.equal(appendData.chapters.length, 1);
+    assert.equal(appendData.chapters[0].chapter_number, 3);
+    assert.equal(appendData.chapters[0].title, 'Chapter 2: The Reef');
+    assert.equal(appendData.chapters[0].status, 'pending');
   });
 });

@@ -10,6 +10,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { getChapterDisplayInfo } from '../utils/chapterSplitter.js';
 
 export function Sidebar({
   activeView,
@@ -19,6 +20,7 @@ export function Sidebar({
   entities,
   selectedChapterId,
   onSelectChapter,
+  onOpenAddChapter,
   collapsed,
   onToggleCollapse,
   mobileOpen,
@@ -188,29 +190,54 @@ export function Sidebar({
                 </nav>
               </div>
 
-              {!collapsed && chapters.length > 0 && (
+              {!collapsed && (
                 <div>
-                  <div className="sidebar-section-label">Chapter Index</div>
+                  <div
+                    className="sidebar-section-label"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingRight: 4,
+                    }}
+                  >
+                    <span>Chapter Index</span>
+                    <button
+                      type="button"
+                      id="sidebar-add-chapter-btn"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: '2px 7px', fontSize: '0.72rem' }}
+                      onClick={() => {
+                        onOpenAddChapter();
+                        onCloseMobile();
+                      }}
+                      title="Add next chapter to this book"
+                    >
+                      <Plus size={12} />
+                      Add
+                    </button>
+                  </div>
                   <div className="chapter-list-nav">
-                    {chapters.map((chapter) => (
-                      <button
-                        key={chapter.id}
-                        type="button"
-                        className={`chapter-nav-item ${
-                          activeView === 'chapter' && selectedChapterId === chapter.id
-                            ? 'active'
-                            : ''
-                        }`}
-                        onClick={() => handleChapterPick(chapter.id)}
-                        title={chapter.title}
-                      >
-                        <span className={`status-dot ${chapter.status || 'pending'}`} />
-                        <span className="chapter-num-mono">
-                          {String(chapter.chapter_number).padStart(2, '0')}
-                        </span>
-                        <span className="nav-item-label">{chapter.title}</span>
-                      </button>
-                    ))}
+                    {chapters.map((chapter) => {
+                      const info = getChapterDisplayInfo(chapter, chapters);
+                      return (
+                        <button
+                          key={chapter.id}
+                          type="button"
+                          className={`chapter-nav-item ${
+                            activeView === 'chapter' && selectedChapterId === chapter.id
+                              ? 'active'
+                              : ''
+                          }`}
+                          onClick={() => handleChapterPick(chapter.id)}
+                          title={chapter.title}
+                        >
+                          <span className={`status-dot ${chapter.status || 'pending'}`} />
+                          <span className="chapter-num-mono">{info.shortCode}</span>
+                          <span className="nav-item-label">{chapter.title}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}

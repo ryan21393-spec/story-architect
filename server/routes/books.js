@@ -280,6 +280,127 @@ export function createBooksRouter({ supabaseService }) {
     }
   });
 
+  // POST /api/books/:bookId/chapters — Append one or more chapters to an existing book
+  router.post('/:bookId/chapters', async (req, res, next) => {
+    try {
+      const db = supabaseService.requireClient();
+      const { bookId } = req.params;
+
+      const { data: book, error: bookError } = await db
+        .from('books')
+        .select('id')
+        .eq('id', bookId)
+        .single();
+
+      if (bookError || !book) {
+        return res.status(404).json({
+          error: bookError
+            ? formatSupabaseError(bookError, supabaseService.schema)
+            : 'Book not found.',
+        });
+      }
+
+      const incomingList = Array.isArray(req.body?.chapters)
+        ? req.body.chapters
+        : req.body?.raw_text || req.body?.text
+          ? [{ title: req.body.title, raw_text: req.body.raw_text ?? req.body.text }]
+          : [];
+
+      const cleaned = incomingList
+        .map((ch) => ({
+          title: String(ch?.title || '').trim(),
+          raw_text: String(ch?.raw_text ?? ch?.text ?? '').trim(),
+        }))
+        .filter((ch) => ch.raw_text.length > 0);
+
+      if (cleaned.length === 0) {
+        return res.status(400).json({ error: 'Provide at least one non-empty chapter.' });
+      }
+
+      const { data: existingChapters, error: existingErr } = await db
+        .from('chapters')
+        .select('chapter_number')
+        .eq('book_id', bookId)
+        .order('chapter_number', { ascending: false });
+
+      if (existingErr) {
+        return res.status(500).json({
+          error: formatSupabaseError(existingErr, supabaseService.schema),
+        });
+      }
+
+      const maxNumber =
+        existingChapters && existingChapters.length > 0
+          ? Number(existingChapters[0].chapter_number) || 0
+          : 0;
+
+      const rowsToInsert = cleaned.map((ch, idx) => {
+        const chapterNumber = maxNumber + idx + 1;
+        return {
+          book_id: bookId,
+          chapter_number: chapterNumber,
+          title: ch.title || `Chapter ${chapterNumber}`,
+          raw_text: ch.raw_text,
+          status: 'pending',
+        };
+      });
+
+      const { data: insertedChapters, error: insertErr } = await db
+        .from('chapters')
+        .insert(rowsToInsert)
+        .select('*')
+        .order('chapter_number', { ascending: true });
+
+      if (insertErr) {
+        return res.status(500).json({
+          error: formatSupabaseError(insertErr, supabaseService.schema),
+        });
+      }
+
+      res.status(201).json({ chapters: insertedChapters || [] });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // PATCH /api/books/:bookId/chapters/:chapterId — Rename or edit chapter text
+  router.patch('/:bookId/chapters/:chapterId', async (req, res, next) => {
+    try {
+      const db = supabaseService.requireClient();
+      const { bookId, chapterId } = req.params;
+      const updates = {};
+
+      if (typeof req.body?.title === 'string' && req.body.title.trim()) {
+        updates.title = req.body.title.trim();
+      }
+      if (typeof req.body?.raw_text === 'string' && req.body.raw_text.trim()) {
+        updates.raw_text = req.body.raw_text.trim();
+      }
+
+      if (Object.keys(updates).length === 0) {
+        return res.status(400).json({ error: 'Provide a valid title or raw_text to update.' });
+      }
+
+      const { data: chapter, error } = await db
+        .from('chapters')
+        .update(updates)
+        .eq('id', chapterId)
+        .eq('book_id', bookId)
+        .select('*')
+        .single();
+
+      if (error || !chapter) {
+        return res.status(404).json({
+          error: error ? formatSupabaseError(error, supabaseService.schema) : 'Chapter not found.',
+        });
+      }
+
+      res.json({ chapter });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // DELETE /api/books/:bookId — Delete book, cascading rows, and storage assets
   router.delete('/:bookId', async (req, res, next) => {
     try {

@@ -45,6 +45,23 @@ export const api = {
     });
   },
 
+  addChapters(bookId, chapters) {
+    return requestJson(`/api/books/${encodeURIComponent(bookId)}/chapters`, {
+      method: 'POST',
+      body: JSON.stringify({ chapters }),
+    });
+  },
+
+  updateChapter(bookId, chapterId, updates) {
+    return requestJson(
+      `/api/books/${encodeURIComponent(bookId)}/chapters/${encodeURIComponent(chapterId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      }
+    );
+  },
+
   deleteBook(bookId) {
     return requestJson(`/api/books/${encodeURIComponent(bookId)}`, {
       method: 'DELETE',

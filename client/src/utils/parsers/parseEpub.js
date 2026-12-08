@@ -90,10 +90,14 @@ export async function parseEpubFile(file, onProgress) {
 
     // If the entire EPUB was packed into a single giant HTML file, run text-level chapter splitting
     if (extracted.length === 1) {
+      const split = splitTextIntoChapters(extracted[0].raw_text);
+      if (split.length === 1 && split[0].title === 'Chapter 1' && extracted[0].title) {
+        split[0].title = extracted[0].title;
+      }
       return {
         title,
         author,
-        chapters: splitTextIntoChapters(extracted[0].raw_text),
+        chapters: split,
       };
     }
 

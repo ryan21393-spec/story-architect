@@ -1,19 +1,24 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
+  Check,
   Compass,
   Flame,
   Grid3X3,
   Loader2,
   MapPin,
   Package,
+  Pencil,
+  Plus,
   RefreshCw,
   Sparkles,
   Users,
   Wand2,
+  X,
 } from 'lucide-react';
 import { VisualCard } from '../components/VisualCard.jsx';
 import { AnalysisRunnerBar } from '../components/AnalysisRunnerBar.jsx';
+import { getChapterDisplayInfo, isPrologueTitle } from '../utils/chapterSplitter.js';
 
 function normalizeKey(value) {
   return String(value || '')
@@ -28,6 +33,8 @@ export function ChapterView({
   chapter,
   entities,
   onSelectChapter,
+  onOpenAddChapter,
+  onRenameChapter,
   onJumpToPlotGrid,
   isAnalyzingSequential,
   analyzingChapterNumber,
@@ -43,6 +50,14 @@ export function ChapterView({
   batchImageProgress,
 }) {
   const [showRawText, setShowRawText] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [savingTitle, setSavingTitle] = useState(false);
+
+  useEffect(() => {
+    setEditingTitle(false);
+    setTitleDraft(chapter?.title || '');
+  }, [chapter?.id, chapter?.title]);
 
   const entityMap = useMemo(() => {
     const map = new Map();
@@ -53,12 +68,35 @@ export function ChapterView({
   }, [entities]);
 
   const analysis = chapter?.analysis_json || null;
-  const settingEntity = chapter
-    ? entityMap.get(`setting::${normalizeKey(`Chapter ${chapter.chapter_number} Setting`)}`)
-    : null;
-  const plotSceneEntity = chapter
-    ? entityMap.get(`plot_scene::${normalizeKey(`Chapter ${chapter.chapter_number} Plot Scene`)}`)
-    : null;
+  const settingEntity = useMemo(() => {
+    if (!chapter) return null;
+    return (
+      (entities || []).find(
+        (e) =>
+          e.entity_type === 'setting' &&
+          Number(e.metadata_json?.chapterNumber ?? e.first_chapter_number) ===
+            Number(chapter.chapter_number)
+      ) ||
+      entityMap.get(`setting::${normalizeKey(`Chapter ${chapter.chapter_number} Setting`)}`) ||
+      entityMap.get(`setting::${normalizeKey('Prologue Setting')}`) ||
+      null
+    );
+  }, [chapter, entities, entityMap]);
+
+  const plotSceneEntity = useMemo(() => {
+    if (!chapter) return null;
+    return (
+      (entities || []).find(
+        (e) =>
+          e.entity_type === 'plot_scene' &&
+          Number(e.metadata_json?.chapterNumber ?? e.first_chapter_number) ===
+            Number(chapter.chapter_number)
+      ) ||
+      entityMap.get(`plot_scene::${normalizeKey(`Chapter ${chapter.chapter_number} Plot Scene`)}`) ||
+      entityMap.get(`plot_scene::${normalizeKey('Prologue Plot Scene')}`) ||
+      null
+    );
+  }, [chapter, entities, entityMap]);
 
   // Gather all entities associated with this chapter for "Generate All Images for Chapter"
   const chapterVisualEntities = useMemo(() => {
@@ -88,15 +126,37 @@ export function ChapterView({
           <BookOpen size={26} />
         </div>
         <h2>No chapter selected</h2>
-        <p>Select a chapter from the sidebar to read its literary outline.</p>
+        <p>Select a chapter from the sidebar or add a new chapter to begin.</p>
+        {onOpenAddChapter && (
+          <button type="button" className="btn btn-primary" onClick={onOpenAddChapter}>
+            <Plus size={16} />
+            Add Chapter
+          </button>
+        )}
       </div>
     );
   }
 
+  const displayInfo = getChapterDisplayInfo(chapter, chapters);
   const missingChapterImages = chapterVisualEntities.filter((e) => !e.image_url);
   const isChapterBusy =
     chapter.status === 'analyzing' ||
     (isAnalyzingSequential && analyzingChapterNumber === chapter.chapter_number);
+
+  const handleSaveTitle = async (nextTitle) => {
+    const trimmed = String(nextTitle ?? titleDraft).trim();
+    if (!trimmed || trimmed === chapter.title) {
+      setEditingTitle(false);
+      return;
+    }
+    setSavingTitle(true);
+    try {
+      await onRenameChapter(chapter.id, trimmed);
+      setEditingTitle(false);
+    } finally {
+      setSavingTitle(false);
+    }
+  };
 
   return (
     <section>
@@ -107,14 +167,77 @@ export function ChapterView({
         errorMessage={analysisError}
         onStartSequential={onStartSequentialAnalysis}
         onStopSequential={onStopSequentialAnalysis}
+        onOpenAddChapter={onOpenAddChapter}
       />
 
       <header className="page-header">
-        <div>
+        <div style={{ flex: '1 1 300px' }}>
           <div className="page-eyebrow">
-            {book.title} &middot; Chapter {chapter.chapter_number} of {chapters.length}
+            {book.title} &middot; {displayInfo.eyebrowLabel}
           </div>
-          <h1>{chapter.title}</h1>
+
+          {editingTitle ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 4 }}>
+              <input
+                type="text"
+                className="text-input"
+                style={{ maxWidth: 340, fontFamily: 'var(--font-serif)', fontSize: '1.15rem' }}
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSaveTitle();
+                  if (e.key === 'Escape') setEditingTitle(false);
+                }}
+                autoFocus
+              />
+              {!isPrologueTitle(titleDraft) && chapter.chapter_number === 1 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={savingTitle}
+                  onClick={() => handleSaveTitle('Prologue')}
+                >
+                  Set as Prologue
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={savingTitle}
+                onClick={() => handleSaveTitle()}
+              >
+                {savingTitle ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
+                Save
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={savingTitle}
+                onClick={() => setEditingTitle(false)}
+                aria-label="Cancel rename"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <h1>{chapter.title}</h1>
+              {onRenameChapter && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => {
+                    setTitleDraft(chapter.title);
+                    setEditingTitle(true);
+                  }}
+                  title="Rename section (e.g., set as Prologue)"
+                  aria-label="Rename chapter"
+                >
+                  <Pencil size={15} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="page-actions">
@@ -125,12 +248,28 @@ export function ChapterView({
             value={chapter.id}
             onChange={(e) => onSelectChapter(e.target.value)}
           >
-            {chapters.map((ch) => (
-              <option key={ch.id} value={ch.id}>
-                Ch. {ch.chapter_number}: {ch.title}
-              </option>
-            ))}
+            {chapters.map((ch) => {
+              const info = getChapterDisplayInfo(ch, chapters);
+              return (
+                <option key={ch.id} value={ch.id}>
+                  {info.dropdownLabel}
+                </option>
+              );
+            })}
           </select>
+
+          {onOpenAddChapter && (
+            <button
+              type="button"
+              id="chapter-add-next-btn"
+              className="btn btn-secondary btn-sm"
+              onClick={onOpenAddChapter}
+              disabled={isAnalyzingSequential}
+            >
+              <Plus size={14} />
+              Add Chapter
+            </button>
+          )}
 
           <button
             type="button"
@@ -143,7 +282,7 @@ export function ChapterView({
             ) : (
               <RefreshCw size={14} />
             )}
-            {analysis ? 'Re-analyze Chapter' : 'Analyze This Chapter'}
+            {analysis ? 'Re-analyze' : 'Analyze Section'}
           </button>
 
           {analysis && chapterVisualEntities.length > 0 && (
@@ -177,8 +316,8 @@ export function ChapterView({
           </div>
           <h2>
             {isChapterBusy
-              ? `Analyzing Chapter ${chapter.chapter_number}…`
-              : 'This chapter has not been analyzed yet'}
+              ? `Analyzing ${displayInfo.badgeLabel}…`
+              : 'This section has not been analyzed yet'}
           </h2>
           <p>
             Run sequential analysis to extract setting, central conflict, characters with name
@@ -194,14 +333,14 @@ export function ChapterView({
                 disabled={isAnalyzingSequential}
               >
                 <Sparkles size={15} />
-                Analyze Chapter {chapter.chapter_number}
+                Analyze {displayInfo.badgeLabel}
               </button>
               <button
                 type="button"
                 className="btn btn-secondary"
                 onClick={() => setShowRawText((v) => !v)}
               >
-                {showRawText ? 'Hide Raw Text' : 'View Raw Chapter Text'}
+                {showRawText ? 'Hide Raw Text' : 'View Raw Text'}
               </button>
             </div>
           )}
@@ -212,7 +351,7 @@ export function ChapterView({
           <div className="chapter-lead-grid">
             <VisualCard
               entity={settingEntity}
-              title="Chapter Summary & Setting"
+              title={displayInfo.isPrologue ? 'Prologue Summary & Setting' : 'Chapter Summary & Setting'}
               subtitle={analysis.summaryAndSetting?.timePeriod || 'Setting & Atmosphere'}
               entityType="setting"
               visualPrompt={analysis.summaryAndSetting?.visualPrompt}

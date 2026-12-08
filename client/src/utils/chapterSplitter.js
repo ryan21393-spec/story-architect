@@ -13,7 +13,7 @@ const CHAPTER_HEADING_PATTERNS = [
   ),
   // Standalone structural labels: Prologue, Epilogue, Part I, Book Two, Act III, Interlude
   new RegExp(
-    `^((?:prologue|epilogue|afterword|foreword|interlude|overture)(?:\\s*[:\\-–—.]\\s*[^\\n]*)?)$`,
+    `^((?:prologue|epilogue|afterword|foreword|preface|introduction|interlude|overture)(?:\\s*[:\\-–—.]\\s*[^\\n]*)?\\.?)$`,
     'i'
   ),
   new RegExp(
@@ -23,6 +23,90 @@ const CHAPTER_HEADING_PATTERNS = [
   // Bare Roman numeral heading on its own line (e.g., "I.", "IV", "XII.") — requires length <= 8
   /^\s*([IVXLCDM]{1,7}\.?)\s*$/,
 ];
+
+const PROLOGUE_TITLE_RE = /^(prologue|opening\s*\/\s*prologue|preface|foreword|overture)\b/i;
+const EPILOGUE_TITLE_RE = /^(epilogue|afterword)\b/i;
+const INTERLUDE_TITLE_RE = /^(interlude)\b/i;
+const STRUCTURAL_PREFIX_RE =
+  /^(chapter|ch\.?|prologue|opening\s*\/\s*prologue|preface|foreword|introduction|epilogue|afterword|part|book|act|interlude|overture)\b/i;
+
+export function isPrologueTitle(title) {
+  return PROLOGUE_TITLE_RE.test(String(title || '').trim());
+}
+
+export function isEpilogueTitle(title) {
+  return EPILOGUE_TITLE_RE.test(String(title || '').trim());
+}
+
+export function isSpecialSectionTitle(title) {
+  const t = String(title || '').trim();
+  return PROLOGUE_TITLE_RE.test(t) || EPILOGUE_TITLE_RE.test(t) || INTERLUDE_TITLE_RE.test(t);
+}
+
+/**
+ * Computes literary display labels for a chapter/section so a Prologue is never
+ * mislabeled as "Chapter 1", and subsequent chapters count logically from Chapter 1.
+ */
+export function getChapterDisplayInfo(chapter, allChapters = []) {
+  const title = String(chapter?.title || '').trim();
+  const seqNum = Number(chapter?.chapter_number) || 1;
+  const total = allChapters.length || seqNum;
+
+  if (isPrologueTitle(title)) {
+    return {
+      isSpecial: true,
+      isPrologue: true,
+      shortCode: 'PR',
+      badgeLabel: 'Prologue',
+      dropdownLabel: title || 'Prologue',
+      eyebrowLabel: `${title || 'Prologue'} · Section ${seqNum} of ${total}`,
+    };
+  }
+
+  if (isEpilogueTitle(title)) {
+    return {
+      isSpecial: true,
+      isPrologue: false,
+      shortCode: 'EP',
+      badgeLabel: 'Epilogue',
+      dropdownLabel: title || 'Epilogue',
+      eyebrowLabel: `${title || 'Epilogue'} · Section ${seqNum} of ${total}`,
+    };
+  }
+
+  if (INTERLUDE_TITLE_RE.test(title)) {
+    return {
+      isSpecial: true,
+      isPrologue: false,
+      shortCode: 'IN',
+      badgeLabel: 'Interlude',
+      dropdownLabel: title || 'Interlude',
+      eyebrowLabel: `${title || 'Interlude'} · Section ${seqNum} of ${total}`,
+    };
+  }
+
+  // Count how many special (Prologue/Interlude) sections precede this chapter
+  const priorSpecialCount = allChapters.filter(
+    (c) => Number(c.chapter_number) < seqNum && isSpecialSectionTitle(c.title)
+  ).length;
+  const logicalNum = Math.max(1, seqNum - priorSpecialCount);
+
+  const hasPrefix = STRUCTURAL_PREFIX_RE.test(title);
+  return {
+    isSpecial: false,
+    isPrologue: false,
+    logicalNumber: logicalNum,
+    shortCode: String(logicalNum).padStart(2, '0'),
+    badgeLabel: `Ch. ${logicalNum}`,
+    dropdownLabel: hasPrefix ? title : `Ch. ${logicalNum}: ${title}`,
+    eyebrowLabel: `Chapter ${logicalNum} of ${Math.max(1, total - allChapters.filter((c) => isSpecialSectionTitle(c.title)).length)}`,
+  };
+}
+
+export function getNextLogicalChapterTitle(existingChapters = []) {
+  const numberedCount = existingChapters.filter((c) => !isSpecialSectionTitle(c.title)).length;
+  return `Chapter ${numberedCount + 1}`;
+}
 
 export function countWords(text) {
   const cleaned = String(text || '').trim();
@@ -135,8 +219,12 @@ export function splitTextIntoChapters(rawText) {
       .slice(startLine + 1, endLine)
       .filter((l) => l.trim().length > 0);
 
-    // Keep heading if it has meaningful body content (or is the very last heading with content)
-    if (bodyLines.length >= 2 || countWords(bodyLines.join(' ')) >= 20) {
+    // Keep heading if it has meaningful body content (or is the only heading in the text)
+    if (
+      headingIndices.length === 1 ||
+      bodyLines.length >= 2 ||
+      countWords(bodyLines.join(' ')) >= 20
+    ) {
       filteredHeadings.push(startLine);
     }
   }

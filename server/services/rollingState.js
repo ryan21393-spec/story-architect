@@ -113,16 +113,29 @@ export function reconcileChapterAnalysis({
     visualPrompt: cleanLabel(rawAnalysis?.summaryAndSetting?.visualPrompt || ''),
   };
 
-  const settingName = `Chapter ${chapterNumber} Setting`;
-  const existingSetting = entityLookup.get(`setting::${normalizeKey(settingName)}`);
+  const cleanChTitle = cleanLabel(chapterTitle);
+  const isPrologueSection = /^(prologue|opening\s*\/\s*prologue|preface|foreword)\b/i.test(
+    cleanChTitle
+  );
+  const isEpilogueSection = /^(epilogue|afterword)\b/i.test(cleanChTitle);
+  const sectionEntityPrefix = isPrologueSection
+    ? 'Prologue'
+    : isEpilogueSection
+      ? 'Epilogue'
+      : `Chapter ${chapterNumber}`;
+
+  const settingName = `${sectionEntityPrefix} Setting`;
+  const existingSetting =
+    entityLookup.get(`setting::${normalizeKey(settingName)}`) ||
+    entityLookup.get(`setting::${normalizeKey(`Chapter ${chapterNumber} Setting`)}`);
   entityUpserts.push({
     entity_type: 'setting',
-    name: settingName,
+    name: existingSetting?.name || settingName,
     first_chapter_number: chapterNumber,
     visual_prompt: summaryAndSetting.visualPrompt || existingSetting?.visual_prompt || '',
     metadata_json: {
       chapterNumber,
-      chapterTitle: cleanLabel(chapterTitle),
+      chapterTitle: cleanChTitle,
       timePeriod: summaryAndSetting.timePeriod,
       atmosphere: summaryAndSetting.atmosphere,
       backdrop: summaryAndSetting.backdrop,
@@ -142,16 +155,18 @@ export function reconcileChapterAnalysis({
     visualPrompt: cleanLabel(rawAnalysis?.plotAndConflict?.visualPrompt || ''),
   };
 
-  const plotSceneName = `Chapter ${chapterNumber} Plot Scene`;
-  const existingPlotScene = entityLookup.get(`plot_scene::${normalizeKey(plotSceneName)}`);
+  const plotSceneName = `${sectionEntityPrefix} Plot Scene`;
+  const existingPlotScene =
+    entityLookup.get(`plot_scene::${normalizeKey(plotSceneName)}`) ||
+    entityLookup.get(`plot_scene::${normalizeKey(`Chapter ${chapterNumber} Plot Scene`)}`);
   entityUpserts.push({
     entity_type: 'plot_scene',
-    name: plotSceneName,
+    name: existingPlotScene?.name || plotSceneName,
     first_chapter_number: chapterNumber,
     visual_prompt: plotAndConflict.visualPrompt || existingPlotScene?.visual_prompt || '',
     metadata_json: {
       chapterNumber,
-      chapterTitle: cleanLabel(chapterTitle),
+      chapterTitle: cleanChTitle,
       centralConflict: plotAndConflict.centralConflict,
       keyEvents: plotAndConflict.keyEvents,
     },

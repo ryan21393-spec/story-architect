@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import {
   countWords,
+  getChapterDisplayInfo,
+  isPrologueTitle,
   mergeChapters,
   renumberChapters,
   splitChapterAtIndex,
@@ -141,20 +143,39 @@ export function ChapterReviewModal({
             {chapters.map((chapter, index) => {
               const isExpanded = expandedId === chapter.id;
               const words = countWords(chapter.raw_text);
+              const displayInfo = getChapterDisplayInfo(chapter, chapters);
+              const isPrologue = isPrologueTitle(chapter.title);
               return (
                 <div key={chapter.id} className="review-chapter-item">
                   <div className="review-chapter-row">
-                    <span className="review-chapter-num">Ch. {chapter.chapter_number}</span>
+                    <span className="review-chapter-num">{displayInfo.badgeLabel}</span>
                     <input
                       type="text"
                       className="review-chapter-title-input"
-                      aria-label={`Chapter ${chapter.chapter_number} title`}
+                      aria-label={`${displayInfo.badgeLabel} title`}
                       value={chapter.title}
                       onChange={(e) => handleRename(index, e.target.value)}
                     />
                     <span className="review-chapter-words">{words.toLocaleString()} words</span>
 
                     <div className="review-chapter-actions">
+                      {index === 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() =>
+                            handleRename(index, isPrologue ? 'Chapter 1' : 'Prologue')
+                          }
+                          title={
+                            isPrologue
+                              ? 'Switch back to Chapter 1'
+                              : 'Mark first section as Prologue'
+                          }
+                        >
+                          {isPrologue ? 'Mark Ch. 1' : 'Mark Prologue'}
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"

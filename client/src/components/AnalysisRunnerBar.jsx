@@ -1,4 +1,4 @@
-import { CheckCircle2, Loader2, Play, Square } from 'lucide-react';
+import { CheckCircle2, Loader2, Play, Plus, Square } from 'lucide-react';
 
 export function AnalysisRunnerBar({
   chapters,
@@ -7,6 +7,7 @@ export function AnalysisRunnerBar({
   errorMessage,
   onStartSequential,
   onStopSequential,
+  onOpenAddChapter,
 }) {
   const total = chapters.length;
   const completed = chapters.filter((c) => c.status === 'completed').length;
@@ -23,7 +24,7 @@ export function AnalysisRunnerBar({
             <>
               <Loader2 size={18} className="spin" style={{ color: 'var(--accent-primary)' }} />
               <span>
-                Analyzing <strong>Chapter {currentChapterNumber}</strong> of {total} &mdash; saving
+                Analyzing <strong>Section {currentChapterNumber}</strong> of {total} &mdash; saving
                 each chapter to Supabase with rolling story state…
               </span>
             </>
@@ -31,7 +32,7 @@ export function AnalysisRunnerBar({
             <>
               <CheckCircle2 size={18} style={{ color: 'var(--accent-emerald)' }} />
               <span>
-                All <strong>{total}</strong> chapter{total === 1 ? '' : 's'} analyzed and indexed.
+                All <strong>{total}</strong> section{total === 1 ? '' : 's'} analyzed and indexed.
               </span>
             </>
           ) : (
@@ -39,12 +40,24 @@ export function AnalysisRunnerBar({
               <strong>
                 {completed} / {total}
               </strong>{' '}
-              chapters analyzed ({pendingOrError.length} remaining)
+              sections analyzed ({pendingOrError.length} remaining)
             </span>
           )}
         </div>
 
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {!isRunning && onOpenAddChapter && (
+            <button
+              type="button"
+              id="runner-add-chapter-btn"
+              className="btn btn-secondary btn-sm"
+              onClick={onOpenAddChapter}
+            >
+              <Plus size={14} />
+              Add Next Chapter
+            </button>
+          )}
+
           {isRunning ? (
             <button type="button" className="btn btn-secondary btn-sm" onClick={onStopSequential}>
               <Square size={14} />

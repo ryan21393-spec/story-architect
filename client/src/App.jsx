@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BookMarked, Loader2, Menu } from 'lucide-react';
 import { api } from './utils/api.js';
 import { Sidebar } from './components/Sidebar.jsx';
+import { AddChapterModal } from './components/AddChapterModal.jsx';
 import { BookshelfView } from './views/BookshelfView.jsx';
 import { UploadView } from './views/UploadView.jsx';
 import { ChapterView } from './views/ChapterView.jsx';
@@ -18,6 +19,7 @@ export default function App() {
   const [activeView, setActiveView] = useState('bookshelf'); // bookshelf | upload | chapter | characters | world | plot-grid
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showAddChapterModal, setShowAddChapterModal] = useState(false);
 
   // Active book state
   const [activeBook, setActiveBook] = useState(null);
@@ -128,6 +130,45 @@ export default function App() {
     }
   }, []);
 
+  const runSequentialQueue = useCallback(
+    async (bookId, queue) => {
+      if (!bookId || queue.length === 0 || isAnalyzingSequential) return;
+
+      stopRunnerRef.current = false;
+      setIsAnalyzingSequential(true);
+      setAnalysisError('');
+
+      for (const target of queue) {
+        if (stopRunnerRef.current) break;
+        setAnalyzingChapterNumber(target.chapter_number);
+        setChapters((prev) =>
+          prev.map((ch) => (ch.id === target.id ? { ...ch, status: 'analyzing' } : ch))
+        );
+
+        try {
+          const result = await api.analyzeChapter({
+            bookId,
+            chapterId: target.id,
+          });
+          applyChapterAnalysisResponse(result);
+        } catch (err) {
+          setChapters((prev) =>
+            prev.map((ch) => (ch.id === target.id ? { ...ch, status: 'error' } : ch))
+          );
+          setAnalysisError(
+            `Paused on Section ${target.chapter_number}: ${err.message}. You can resume or retry.`
+          );
+          break;
+        }
+      }
+
+      setIsAnalyzingSequential(false);
+      setAnalyzingChapterNumber(null);
+      loadBookshelf();
+    },
+    [isAnalyzingSequential, applyChapterAnalysisResponse, loadBookshelf]
+  );
+
   const handleAnalyzeSingleChapter = useCallback(
     async (targetChapter) => {
       if (!activeBook?.id || !targetChapter?.id) return;
@@ -148,7 +189,7 @@ export default function App() {
         setChapters((prev) =>
           prev.map((ch) => (ch.id === targetChapter.id ? { ...ch, status: 'error' } : ch))
         );
-        setAnalysisError(`Chapter ${targetChapter.chapter_number}: ${err.message}`);
+        setAnalysisError(`Section ${targetChapter.chapter_number}: ${err.message}`);
       } finally {
         setAnalyzingChapterNumber(null);
       }
@@ -162,44 +203,47 @@ export default function App() {
       .filter((ch) => ch.status !== 'completed')
       .sort((a, b) => a.chapter_number - b.chapter_number);
 
-    if (queue.length === 0) return;
-
-    stopRunnerRef.current = false;
-    setIsAnalyzingSequential(true);
-    setAnalysisError('');
-
-    for (const target of queue) {
-      if (stopRunnerRef.current) break;
-      setAnalyzingChapterNumber(target.chapter_number);
-      setChapters((prev) =>
-        prev.map((ch) => (ch.id === target.id ? { ...ch, status: 'analyzing' } : ch))
-      );
-
-      try {
-        const result = await api.analyzeChapter({
-          bookId: activeBook.id,
-          chapterId: target.id,
-        });
-        applyChapterAnalysisResponse(result);
-      } catch (err) {
-        setChapters((prev) =>
-          prev.map((ch) => (ch.id === target.id ? { ...ch, status: 'error' } : ch))
-        );
-        setAnalysisError(
-          `Paused on Chapter ${target.chapter_number}: ${err.message}. You can resume or retry.`
-        );
-        break;
-      }
-    }
-
-    setIsAnalyzingSequential(false);
-    setAnalyzingChapterNumber(null);
-    loadBookshelf();
-  }, [activeBook?.id, chapters, isAnalyzingSequential, applyChapterAnalysisResponse, loadBookshelf]);
+    await runSequentialQueue(activeBook.id, queue);
+  }, [activeBook?.id, chapters, isAnalyzingSequential, runSequentialQueue]);
 
   const handleStopSequentialAnalysis = () => {
     stopRunnerRef.current = true;
   };
+
+  const handleAddChapters = useCallback(
+    async (newChaptersPayload, { analyzeAfter = false } = {}) => {
+      if (!activeBook?.id) return;
+      const data = await api.addChapters(activeBook.id, newChaptersPayload);
+      const inserted = data.chapters || [];
+      if (inserted.length > 0) {
+        setChapters((prev) =>
+          [...prev, ...inserted].sort((a, b) => a.chapter_number - b.chapter_number)
+        );
+        setSelectedChapterId(inserted[0].id);
+        setActiveView('chapter');
+      }
+      setShowAddChapterModal(false);
+      loadBookshelf();
+
+      if (analyzeAfter && inserted.length > 0) {
+        await runSequentialQueue(activeBook.id, inserted);
+      }
+    },
+    [activeBook?.id, loadBookshelf, runSequentialQueue]
+  );
+
+  const handleRenameChapter = useCallback(
+    async (chapterId, nextTitle) => {
+      if (!activeBook?.id || !chapterId) return;
+      const data = await api.updateChapter(activeBook.id, chapterId, { title: nextTitle });
+      if (data.chapter) {
+        setChapters((prev) =>
+          prev.map((ch) => (ch.id === data.chapter.id ? data.chapter : ch))
+        );
+      }
+    },
+    [activeBook?.id]
+  );
 
   const replaceEntityInState = useCallback((updatedEntity) => {
     if (!updatedEntity?.id) return;
@@ -292,6 +336,7 @@ export default function App() {
         entities={entities}
         selectedChapterId={selectedChapter?.id || null}
         onSelectChapter={setSelectedChapterId}
+        onOpenAddChapter={() => setShowAddChapterModal(true)}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         mobileOpen={mobileMenuOpen}
@@ -344,6 +389,8 @@ export default function App() {
               chapter={selectedChapter}
               entities={entities}
               onSelectChapter={setSelectedChapterId}
+              onOpenAddChapter={() => setShowAddChapterModal(true)}
+              onRenameChapter={handleRenameChapter}
               onJumpToPlotGrid={() => setActiveView('plot-grid')}
               isAnalyzingSequential={isAnalyzingSequential}
               analyzingChapterNumber={analyzingChapterNumber}
@@ -403,6 +450,15 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {showAddChapterModal && activeBook && (
+        <AddChapterModal
+          bookTitle={activeBook.title}
+          existingChapters={chapters}
+          onCancel={() => setShowAddChapterModal(false)}
+          onAddChapters={handleAddChapters}
+        />
+      )}
     </div>
   );
 }

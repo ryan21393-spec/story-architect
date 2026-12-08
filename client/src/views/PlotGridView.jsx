@@ -121,7 +121,7 @@ export function PlotGridView({
                       title={`Jump to ${row.chapterTitle}`}
                     >
                       <div className="chapter-num-mono" style={{ marginBottom: 2 }}>
-                        Chapter {row.chapterNumber}
+                        {row.displayInfo.badgeLabel}
                       </div>
                       <div style={{ fontFamily: 'var(--font-serif)', fontSize: '0.98rem' }}>
                         {row.chapterTitle}
@@ -139,6 +139,8 @@ export function PlotGridView({
                             chapterId: row.chapterId,
                             chapterNumber: row.chapterNumber,
                             chapterTitle: row.chapterTitle,
+                            badgeLabel: row.displayInfo.badgeLabel,
+                            dropdownLabel: row.displayInfo.dropdownLabel,
                             columnName: cell.columnName,
                             isMainPlot: cell.isMainPlot,
                             summary: cell.summary,
@@ -182,9 +184,7 @@ export function PlotGridView({
                     {selectedCell.columnName}
                   </span>
                 </div>
-                <h2 id="plot-cell-modal-title">
-                  Ch. {selectedCell.chapterNumber}: {selectedCell.chapterTitle}
-                </h2>
+                <h2 id="plot-cell-modal-title">{selectedCell.dropdownLabel}</h2>
               </div>
               <button
                 type="button"
@@ -219,7 +219,7 @@ export function PlotGridView({
                   onJumpToChapterId(id);
                 }}
               >
-                Jump to Chapter {selectedCell.chapterNumber}
+                Jump to {selectedCell.badgeLabel}
                 <ArrowRight size={15} />
               </button>
             </div>

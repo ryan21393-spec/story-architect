@@ -257,11 +257,21 @@ export function createGeminiService(config) {
         '- For plotGridUpdates, only include threads that genuinely advance in this chapter; reuse subplot column names rather than fragmenting one subplot into multiple columns.',
       ].join('\n');
 
+      const normalizedTitle = String(chapterTitle || '').trim();
+      const isPrologue = /^(prologue|opening\s*\/\s*prologue|preface|foreword)\b/i.test(
+        normalizedTitle
+      );
+      const isEpilogue = /^(epilogue|afterword)\b/i.test(normalizedTitle);
+
       const prompt = [
         `Book Title: ${bookTitle || 'Untitled Work'}`,
         `Author: ${author || 'Unknown Author'}`,
-        `Chapter Number: ${chapterNumber}`,
-        `Chapter Title: ${chapterTitle || `Chapter ${chapterNumber}`}`,
+        isPrologue
+          ? `Section Role: Prologue (opening section before Chapter 1; sequence position ${chapterNumber})`
+          : isEpilogue
+            ? `Section Role: Epilogue / Closing Section (sequence position ${chapterNumber})`
+            : `Chapter Number: ${chapterNumber}`,
+        `Section Title: ${normalizedTitle || `Chapter ${chapterNumber}`}`,
         '',
         'Current Rolling Story State (from all preceding chapters):',
         JSON.stringify(rollingState || {}, null, 2),
