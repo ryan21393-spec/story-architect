@@ -7,7 +7,31 @@ import {
   splitChapterAtIndex,
   splitTextIntoChapters,
 } from '../src/utils/chapterSplitter.js';
-import { sortChapterFiles } from '../src/utils/parsers/index.js';
+import {
+  formatChapterFilenameTitle,
+  sortChapterFiles,
+} from '../src/utils/parsers/index.js';
+
+test('formatChapterFilenameTitle normalizes chapter1.pdf, chapter_02.pdf, and prologue.pdf cleanly', () => {
+  assert.equal(formatChapterFilenameTitle('chapter1.pdf'), 'Chapter 1');
+  assert.equal(formatChapterFilenameTitle('chapter_02.pdf'), 'Chapter 2');
+  assert.equal(formatChapterFilenameTitle('ch03-the-island.pdf'), 'Chapter 3: the island');
+  assert.equal(formatChapterFilenameTitle('prologue.pdf'), 'Prologue');
+  assert.equal(formatChapterFilenameTitle('epilogue.pdf'), 'Epilogue');
+});
+
+test('splitTextIntoChapters with allowFallbackSplit=false keeps long single chapter intact', () => {
+  const longProse = Array.from(
+    { length: 60 },
+    () =>
+      'This is a long chapter paragraph without an explicit heading line inside the body text. '.repeat(
+        8
+      )
+  ).join('\n\n');
+
+  const chapters = splitTextIntoChapters(longProse, { allowFallbackSplit: false });
+  assert.equal(chapters.length, 1);
+});
 
 test('sortChapterFiles orders Prologue first, numeric chapters naturally, and Epilogue last', () => {
   const input = [

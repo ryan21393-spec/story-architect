@@ -62,6 +62,24 @@ export const api = {
     );
   },
 
+  deleteChapter(bookId, chapterId) {
+    return requestJson(
+      `/api/books/${encodeURIComponent(bookId)}/chapters/${encodeURIComponent(chapterId)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
+  deletePendingChapters(bookId) {
+    return requestJson(
+      `/api/books/${encodeURIComponent(bookId)}/chapters?status=pending`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
   deleteBook(bookId) {
     return requestJson(`/api/books/${encodeURIComponent(bookId)}`, {
       method: 'DELETE',

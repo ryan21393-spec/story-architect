@@ -392,19 +392,38 @@ test('End-to-end API flow: create book -> analyze chapters sequentially -> gener
     const renameData = await renameRes.json();
     assert.equal(renameData.chapter.title, 'Prologue');
 
-    // 9. Append a new chapter via POST /api/books/:bookId/chapters
+    // 9. Append two new chapters via POST /api/books/:bookId/chapters
     const appendRes = await fetch(`${baseUrl}/api/books/${bookId}/chapters`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        chapters: [{ title: 'Chapter 2: The Reef', raw_text: 'A lantern bobbed in the surf.' }],
+        chapters: [
+          { title: 'Chapter 2: The Reef', raw_text: 'A lantern bobbed in the surf.' },
+          { title: 'Chapter 3: The Wreck', raw_text: 'Timbers creaked beneath the fog.' },
+        ],
       }),
     });
     assert.equal(appendRes.status, 201);
     const appendData = await appendRes.json();
-    assert.equal(appendData.chapters.length, 1);
+    assert.equal(appendData.chapters.length, 2);
     assert.equal(appendData.chapters[0].chapter_number, 3);
     assert.equal(appendData.chapters[0].title, 'Chapter 2: The Reef');
     assert.equal(appendData.chapters[0].status, 'pending');
+
+    // 10. Delete single chapter via DELETE /api/books/:bookId/chapters/:chapterId
+    const delOneRes = await fetch(
+      `${baseUrl}/api/books/${bookId}/chapters/${appendData.chapters[0].id}`,
+      { method: 'DELETE' }
+    );
+    assert.equal(delOneRes.status, 200);
+
+    // 11. Bulk-clear remaining pending chapters via DELETE /api/books/:bookId/chapters?status=pending
+    const delPendingRes = await fetch(`${baseUrl}/api/books/${bookId}/chapters?status=pending`, {
+      method: 'DELETE',
+    });
+    assert.equal(delPendingRes.status, 200);
+    const delPendingData = await delPendingRes.json();
+    assert.equal(delPendingData.deletedCount, 1);
+    assert.equal(delPendingData.chapters.length, 2);
   });
 });

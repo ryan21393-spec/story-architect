@@ -7,6 +7,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  SlidersHorizontal,
   Users,
   X,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ export function Sidebar({
   selectedChapterId,
   onSelectChapter,
   onOpenAddChapter,
+  onOpenManageChapters,
   collapsed,
   onToggleCollapse,
   mobileOpen,
@@ -202,20 +204,38 @@ export function Sidebar({
                     }}
                   >
                     <span>Chapter Index</span>
-                    <button
-                      type="button"
-                      id="sidebar-add-chapter-btn"
-                      className="btn btn-ghost btn-sm"
-                      style={{ padding: '2px 7px', fontSize: '0.72rem' }}
-                      onClick={() => {
-                        onOpenAddChapter();
-                        onCloseMobile();
-                      }}
-                      title="Add next chapter to this book"
-                    >
-                      <Plus size={12} />
-                      Add
-                    </button>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      {chapters.length > 0 && onOpenManageChapters && (
+                        <button
+                          type="button"
+                          id="sidebar-manage-chapters-btn"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '2px 6px', fontSize: '0.72rem' }}
+                          onClick={() => {
+                            onOpenManageChapters();
+                            onCloseMobile();
+                          }}
+                          title="Rename or remove chapters"
+                        >
+                          <SlidersHorizontal size={12} />
+                          Manage
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        id="sidebar-add-chapter-btn"
+                        className="btn btn-ghost btn-sm"
+                        style={{ padding: '2px 7px', fontSize: '0.72rem' }}
+                        onClick={() => {
+                          onOpenAddChapter();
+                          onCloseMobile();
+                        }}
+                        title="Add next chapter to this book"
+                      >
+                        <Plus size={12} />
+                        Add
+                      </button>
+                    </div>
                   </div>
                   <div className="chapter-list-nav">
                     {chapters.map((chapter) => {

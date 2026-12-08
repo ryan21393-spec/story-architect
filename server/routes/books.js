@@ -401,6 +401,79 @@ export function createBooksRouter({ supabaseService }) {
     }
   });
 
+  // DELETE /api/books/:bookId/chapters — Bulk delete chapters (e.g. ?status=pending)
+  router.delete('/:bookId/chapters', async (req, res, next) => {
+    try {
+      const db = supabaseService.requireClient();
+      const { bookId } = req.params;
+      const statusFilter = typeof req.query?.status === 'string' ? req.query.status.trim() : '';
+
+      let query = db.from('chapters').delete().eq('book_id', bookId);
+      if (statusFilter) {
+        query = query.eq('status', statusFilter);
+      }
+
+      const { data: deletedRows, error } = await query.select('id, chapter_number');
+      if (error) {
+        return res.status(500).json({
+          error: formatSupabaseError(error, supabaseService.schema),
+        });
+      }
+
+      const remainingRes = await db
+        .from('chapters')
+        .select('*')
+        .eq('book_id', bookId)
+        .order('chapter_number', { ascending: true });
+
+      if (remainingRes.error) {
+        return res.status(500).json({
+          error: formatSupabaseError(remainingRes.error, supabaseService.schema),
+        });
+      }
+
+      res.json({
+        deletedCount: (deletedRows || []).length,
+        chapters: remainingRes.data || [],
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // DELETE /api/books/:bookId/chapters/:chapterId — Delete a single chapter
+  router.delete('/:bookId/chapters/:chapterId', async (req, res, next) => {
+    try {
+      const db = supabaseService.requireClient();
+      const { bookId, chapterId } = req.params;
+
+      const { data: deleted, error } = await db
+        .from('chapters')
+        .delete()
+        .eq('id', chapterId)
+        .eq('book_id', bookId)
+        .select('id, chapter_number')
+        .single();
+
+      if (error || !deleted) {
+        return res.status(404).json({
+          error: error ? formatSupabaseError(error, supabaseService.schema) : 'Chapter not found.',
+        });
+      }
+
+      // Clean up any plot_grid_cells tied to that chapter number
+      await db
+        .from('plot_grid_cells')
+        .delete()
+        .eq('book_id', bookId)
+        .eq('chapter_number', deleted.chapter_number);
+
+      res.json({ deleted: true, chapterId: deleted.id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // DELETE /api/books/:bookId — Delete book, cascading rows, and storage assets
   router.delete('/:bookId', async (req, res, next) => {
     try {

@@ -10,6 +10,49 @@ export function inferTitleFromFilename(filename) {
     .trim();
 }
 
+/**
+ * Formats chapter-named files cleanly:
+ * - "chapter1.pdf" -> "Chapter 1"
+ * - "chapter_02.pdf" -> "Chapter 2"
+ * - "ch03-the-island.pdf" -> "Chapter 3: The Island"
+ * - "prologue.pdf" -> "Prologue"
+ * - "epilogue.pdf" -> "Epilogue"
+ */
+export function formatChapterFilenameTitle(filename) {
+  const raw = inferTitleFromFilename(filename);
+  if (!raw) return '';
+
+  if (/^(prologue|preface|foreword|epilogue|afterword|interlude|overture)$/i.test(raw)) {
+    return raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
+  }
+
+  const chMatch = raw.match(/^(?:chapter|ch\.?)\s*0*(\d+)(?:\s*[:\-–—.]?\s*(.+))?$/i);
+  if (chMatch) {
+    const num = Number.parseInt(chMatch[1], 10);
+    const subtitle = chMatch[2] ? chMatch[2].trim() : '';
+    return subtitle ? `Chapter ${num}: ${subtitle}` : `Chapter ${num}`;
+  }
+
+  // Bare number filename like "01.pdf" or "02 - Control.pdf"
+  const numMatch = raw.match(/^0*(\d+)(?:\s*[:\-–—.]?\s*(.+))?$/);
+  if (numMatch) {
+    const num = Number.parseInt(numMatch[1], 10);
+    const subtitle = numMatch[2] ? numMatch[2].trim() : '';
+    return subtitle ? `Chapter ${num}: ${subtitle}` : `Chapter ${num}`;
+  }
+
+  return raw;
+}
+
+export function looksLikeSingleChapterFilename(filename) {
+  const raw = inferTitleFromFilename(filename);
+  return (
+    /^(?:chapter|ch\.?)\s*\d+\b/i.test(raw) ||
+    /^(?:prologue|preface|foreword|epilogue|afterword|interlude|overture)\b/i.test(raw) ||
+    /^\d+(?:\b|\s)/.test(raw)
+  );
+}
+
 function getFileSortRank(filename) {
   const base = inferTitleFromFilename(filename);
   if (/^(prologue|preface|foreword|introduction|opening)\b/i.test(base)) return 0;
@@ -33,20 +76,35 @@ export function sortChapterFiles(files) {
   });
 }
 
-export async function parseUploadedFile(file, onProgress) {
+export async function parseUploadedFile(file, onProgress, options = {}) {
   if (!file) {
     throw new Error('No file selected.');
   }
+
+  const singleChapterPerFile =
+    options.singleChapterPerFile !== undefined
+      ? Boolean(options.singleChapterPerFile)
+      : false;
+  const allowFallbackSplit =
+    options.allowFallbackSplit !== undefined
+      ? Boolean(options.allowFallbackSplit)
+      : !looksLikeSingleChapterFilename(file.name);
 
   const lower = file.name.toLowerCase();
   let parsed;
 
   if (lower.endsWith('.pdf')) {
     const { parsePdfFile } = await import('./parsePdf.js');
-    parsed = await parsePdfFile(file, onProgress);
+    parsed = await parsePdfFile(file, onProgress, {
+      singleChapterPerFile,
+      allowFallbackSplit,
+    });
   } else if (lower.endsWith('.docx')) {
     const { parseDocxFile } = await import('./parseDocx.js');
-    parsed = await parseDocxFile(file, onProgress);
+    parsed = await parseDocxFile(file, onProgress, {
+      singleChapterPerFile,
+      allowFallbackSplit,
+    });
   } else if (lower.endsWith('.epub')) {
     const { parseEpubFile } = await import('./parseEpub.js');
     parsed = await parseEpubFile(file, onProgress);
@@ -59,7 +117,9 @@ export async function parseUploadedFile(file, onProgress) {
     parsed = {
       title: '',
       author: '',
-      chapters: splitTextIntoChapters(text),
+      chapters: singleChapterPerFile
+        ? [{ title: '', raw_text: text }]
+        : splitTextIntoChapters(text, { allowFallbackSplit }),
     };
   } else {
     throw new Error(
@@ -71,16 +131,20 @@ export async function parseUploadedFile(file, onProgress) {
     throw new Error(`No chapter content could be extracted from "${file.name}".`);
   }
 
-  const inferredName = inferTitleFromFilename(file.name);
+  const formattedFileTitle = formatChapterFilenameTitle(file.name);
   const chapters = parsed.chapters.map((ch) => {
-    if (parsed.chapters.length === 1 && ch.title === 'Chapter 1' && inferredName) {
-      return { ...ch, title: inferredName };
+    if (
+      parsed.chapters.length === 1 &&
+      (!ch.title || ch.title === 'Chapter 1') &&
+      formattedFileTitle
+    ) {
+      return { ...ch, title: formattedFileTitle };
     }
     return ch;
   });
 
   return {
-    title: parsed.title || inferredName || 'Untitled Manuscript',
+    title: parsed.title || formattedFileTitle || 'Untitled Manuscript',
     author: parsed.author || '',
     chapters: renumberChapters(chapters),
   };
@@ -89,6 +153,9 @@ export async function parseUploadedFile(file, onProgress) {
 /**
  * Parses one or multiple chapter files in natural chapter order and combines
  * their sections cleanly for review or appending.
+ *
+ * When multiple files are selected (e.g. chapter1.pdf .. chapter30.pdf),
+ * each file is kept intact as a single chapter named after its formatted filename.
  */
 export async function parseMultipleUploadedFiles(fileList, onProgress) {
   const orderedFiles = sortChapterFiles(Array.from(fileList || []).filter(Boolean));
@@ -111,20 +178,25 @@ export async function parseMultipleUploadedFiles(fileList, onProgress) {
       onProgress(`${prefix}extracting…`);
     }
 
-    const parsed = await parseUploadedFile(file, (msg) => {
-      if (typeof onProgress === 'function') {
-        onProgress(`${prefix}${msg}`);
-      }
-    });
+    const parsed = await parseUploadedFile(
+      file,
+      (msg) => {
+        if (typeof onProgress === 'function') {
+          onProgress(`${prefix}${msg}`);
+        }
+      },
+      { singleChapterPerFile: true, allowFallbackSplit: false }
+    );
 
+    const formattedName = formatChapterFilenameTitle(file.name);
     if (!bookAuthor && parsed.author) bookAuthor = parsed.author;
-    if (!bookTitle && parsed.title && parsed.title !== inferTitleFromFilename(file.name)) {
+    if (!bookTitle && parsed.title && parsed.title !== formattedName) {
       bookTitle = parsed.title;
     }
 
     for (const ch of parsed.chapters) {
       combinedChapters.push({
-        title: ch.title || inferTitleFromFilename(file.name) || `Chapter ${combinedChapters.length + 1}`,
+        title: formattedName || ch.title || `Chapter ${combinedChapters.length + 1}`,
         raw_text: ch.raw_text,
       });
     }

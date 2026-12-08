@@ -193,9 +193,10 @@ function splitLongTextFallback(text, targetWords = 3000) {
  * Falls back gracefully to a single chapter or balanced sections when no headings exist.
  *
  * @param {string} rawText
+ * @param {{ allowFallbackSplit?: boolean }} [options]
  * @returns {Array<{ id: string, chapter_number: number, title: string, raw_text: string }>}
  */
-export function splitTextIntoChapters(rawText) {
+export function splitTextIntoChapters(rawText, { allowFallbackSplit = true } = {}) {
   const normalized = normalizeTextLineEndings(rawText);
   if (!normalized) return [];
 
@@ -230,7 +231,11 @@ export function splitTextIntoChapters(rawText) {
   }
 
   if (filteredHeadings.length === 0) {
-    return renumberChapters(splitLongTextFallback(normalized));
+    return renumberChapters(
+      allowFallbackSplit
+        ? splitLongTextFallback(normalized)
+        : [{ title: 'Chapter 1', raw_text: normalized }]
+    );
   }
 
   const rawChapters = [];

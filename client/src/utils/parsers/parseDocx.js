@@ -5,7 +5,7 @@ import { countWords, renumberChapters, splitTextIntoChapters } from '../chapterS
 /**
  * Extracts text and heading-based chapter boundaries from a .docx file via mammoth.
  */
-export async function parseDocxFile(file, onProgress) {
+export async function parseDocxFile(file, onProgress, options = {}) {
   if (typeof onProgress === 'function') {
     onProgress('Extracting Word document structure…');
   }
@@ -15,6 +15,15 @@ export async function parseDocxFile(file, onProgress) {
 
   if (!html || !html.trim()) {
     throw new Error('This Word document appears to be empty.');
+  }
+
+  if (options.singleChapterPerFile) {
+    const plainText = htmlToCleanText(html);
+    return {
+      title: '',
+      author: '',
+      chapters: [{ title: '', raw_text: plainText }],
+    };
   }
 
   // First try splitting by Word Heading 1 / Heading 2 elements if the document uses heading styles
@@ -61,6 +70,8 @@ export async function parseDocxFile(file, onProgress) {
   return {
     title: '',
     author: '',
-    chapters: splitTextIntoChapters(plainText),
+    chapters: splitTextIntoChapters(plainText, {
+      allowFallbackSplit: options.allowFallbackSplit !== false,
+    }),
   };
 }

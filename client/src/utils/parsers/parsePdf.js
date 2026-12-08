@@ -1,13 +1,13 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { splitTextIntoChapters } from '../chapterSplitter.js';
+import { normalizeTextLineEndings, splitTextIntoChapters } from '../chapterSplitter.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 /**
  * Extracts text from a PDF client-side via pdfjs-dist and splits into chapters.
  */
-export async function parsePdfFile(file, onProgress) {
+export async function parsePdfFile(file, onProgress, options = {}) {
   const arrayBuffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
   const pdf = await loadingTask.promise;
@@ -64,14 +64,19 @@ export async function parsePdfFile(file, onProgress) {
     }
   }
 
-  const fullText = pageTexts.join('\n\n');
+  const fullText = normalizeTextLineEndings(pageTexts.join('\n\n'));
   if (!fullText.trim()) {
     throw new Error(
       'No selectable text was found in this PDF. Scanned image-only PDFs require OCR before import.'
     );
   }
 
-  const chapters = splitTextIntoChapters(fullText);
+  const chapters = options.singleChapterPerFile
+    ? [{ id: `pdf-ch-${Date.now()}`, chapter_number: 1, title: '', raw_text: fullText }]
+    : splitTextIntoChapters(fullText, {
+        allowFallbackSplit: options.allowFallbackSplit !== false,
+      });
+
   return {
     title,
     author,

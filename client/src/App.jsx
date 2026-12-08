@@ -3,6 +3,7 @@ import { BookMarked, Loader2, Menu } from 'lucide-react';
 import { api } from './utils/api.js';
 import { Sidebar } from './components/Sidebar.jsx';
 import { AddChapterModal } from './components/AddChapterModal.jsx';
+import { ManageChaptersModal } from './components/ManageChaptersModal.jsx';
 import { BookshelfView } from './views/BookshelfView.jsx';
 import { UploadView } from './views/UploadView.jsx';
 import { ChapterView } from './views/ChapterView.jsx';
@@ -20,6 +21,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showAddChapterModal, setShowAddChapterModal] = useState(false);
+  const [showManageChaptersModal, setShowManageChaptersModal] = useState(false);
 
   // Active book state
   const [activeBook, setActiveBook] = useState(null);
@@ -245,6 +247,33 @@ export default function App() {
     [activeBook?.id]
   );
 
+  const handleDeleteChapter = useCallback(
+    async (chapterId) => {
+      if (!activeBook?.id || !chapterId) return;
+      await api.deleteChapter(activeBook.id, chapterId);
+      setChapters((prev) => {
+        const next = prev.filter((ch) => ch.id !== chapterId);
+        if (selectedChapterId === chapterId) {
+          setSelectedChapterId(next[0]?.id || null);
+        }
+        return next;
+      });
+      loadBookshelf();
+    },
+    [activeBook?.id, selectedChapterId, loadBookshelf]
+  );
+
+  const handleDeletePendingChapters = useCallback(async () => {
+    if (!activeBook?.id) return;
+    const res = await api.deletePendingChapters(activeBook.id);
+    const remaining = res.chapters || [];
+    setChapters(remaining);
+    if (!remaining.some((c) => c.id === selectedChapterId)) {
+      setSelectedChapterId(remaining[0]?.id || null);
+    }
+    loadBookshelf();
+  }, [activeBook?.id, selectedChapterId, loadBookshelf]);
+
   const replaceEntityInState = useCallback((updatedEntity) => {
     if (!updatedEntity?.id) return;
     setEntities((prev) => prev.map((e) => (e.id === updatedEntity.id ? updatedEntity : e)));
@@ -337,6 +366,7 @@ export default function App() {
         selectedChapterId={selectedChapter?.id || null}
         onSelectChapter={setSelectedChapterId}
         onOpenAddChapter={() => setShowAddChapterModal(true)}
+        onOpenManageChapters={() => setShowManageChaptersModal(true)}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         mobileOpen={mobileMenuOpen}
@@ -457,6 +487,17 @@ export default function App() {
           existingChapters={chapters}
           onCancel={() => setShowAddChapterModal(false)}
           onAddChapters={handleAddChapters}
+        />
+      )}
+
+      {showManageChaptersModal && activeBook && (
+        <ManageChaptersModal
+          bookTitle={activeBook.title}
+          chapters={chapters}
+          onCancel={() => setShowManageChaptersModal(false)}
+          onRenameChapter={handleRenameChapter}
+          onDeleteChapter={handleDeleteChapter}
+          onDeletePendingChapters={handleDeletePendingChapters}
         />
       )}
     </div>
