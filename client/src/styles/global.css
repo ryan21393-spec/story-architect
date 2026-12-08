@@ -333,6 +333,7 @@ a:hover {
 .main-content {
   flex: 1;
   width: 100%;
+  min-width: 0;
   max-width: 1220px;
   margin: 0 auto;
   padding: 28px 34px 64px;

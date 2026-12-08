@@ -240,6 +240,21 @@ export default function App() {
     [activeBook?.id]
   );
 
+  const handleAddSubplotColumn = useCallback(
+    async (columnName) => {
+      const clean = String(columnName || '').trim();
+      if (!activeBook?.id || !clean) {
+        throw new Error('Subplot name is required.');
+      }
+      const res = await api.updateBook(activeBook.id, { addSubplotColumn: clean });
+      if (res.book) {
+        setActiveBook(res.book);
+      }
+      return res.book;
+    },
+    [activeBook?.id]
+  );
+
   const handleStopSequentialAnalysis = () => {
     stopRunnerRef.current = true;
   };
@@ -499,6 +514,11 @@ export default function App() {
               plotGridCells={plotGridCells}
               onJumpToChapterId={handleJumpToChapterId}
               onScanPlotCell={handleScanPlotGridCell}
+              onAddSubplotColumn={handleAddSubplotColumn}
+              onReanalyzeAll={handleReanalyzeAll}
+              isAnalyzingSequential={isAnalyzingSequential}
+              analyzingChapterNumber={analyzingChapterNumber}
+              onStopSequentialAnalysis={handleStopSequentialAnalysis}
             />
           ) : (
             <BookshelfView

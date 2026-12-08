@@ -243,7 +243,7 @@ export function createBooksRouter({ supabaseService }) {
     }
   });
 
-  // PATCH /api/books/:bookId — Update book title or author
+  // PATCH /api/books/:bookId — Update book title, author, or add a Plot Grid subplot column
   router.patch('/:bookId', async (req, res, next) => {
     try {
       const db = supabaseService.requireClient();
@@ -257,8 +257,35 @@ export function createBooksRouter({ supabaseService }) {
         updates.author = req.body.author.trim() || null;
       }
 
-      if (Object.keys(updates).length === 0) {
-        return res.status(400).json({ error: 'Provide a valid title or author to update.' });
+      const addSubplotColumn =
+        typeof req.body?.addSubplotColumn === 'string' ? req.body.addSubplotColumn.trim() : '';
+
+      if (!addSubplotColumn && Object.keys(updates).length === 0) {
+        return res.status(400).json({
+          error: 'Provide a valid title, author, or subplot column to update.',
+        });
+      }
+
+      if (addSubplotColumn) {
+        const { data: existingBook, error: fetchErr } = await db
+          .from('books')
+          .select('*')
+          .eq('id', bookId)
+          .single();
+
+        if (fetchErr || !existingBook) {
+          return res.status(404).json({
+            error: fetchErr
+              ? formatSupabaseError(fetchErr, supabaseService.schema)
+              : 'Book not found.',
+          });
+        }
+
+        const currentState = sanitizeRollingState(existingBook.rolling_state);
+        updates.rolling_state = sanitizeRollingState({
+          ...currentState,
+          subplotColumns: [...(currentState.subplotColumns || []), addSubplotColumn],
+        });
       }
 
       const { data: book, error } = await db
@@ -274,7 +301,12 @@ export function createBooksRouter({ supabaseService }) {
         });
       }
 
-      res.json({ book });
+      res.json({
+        book: {
+          ...book,
+          rolling_state: sanitizeRollingState(book.rolling_state),
+        },
+      });
     } catch (err) {
       next(err);
     }

@@ -1,11 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   FileSpreadsheet,
   FileText,
   Grid3X3,
   Loader2,
+  Pause,
+  Plus,
+  RefreshCw,
   Search,
   X,
 } from 'lucide-react';
@@ -29,9 +34,21 @@ export function PlotGridView({
   plotGridCells,
   onJumpToChapterId,
   onScanPlotCell,
+  onAddSubplotColumn,
+  onReanalyzeAll,
+  isAnalyzingSequential = false,
+  analyzingChapterNumber = null,
+  onStopSequentialAnalysis,
 }) {
   const [selectedCell, setSelectedCell] = useState(null);
   const [scanModal, setScanModal] = useState(null);
+  const [addSubplotModal, setAddSubplotModal] = useState(null);
+  const gridWrapperRef = useRef(null);
+  const [scrollState, setScrollState] = useState({
+    hasHorizontalOverflow: false,
+    canScrollLeft: false,
+    canScrollRight: false,
+  });
 
   const subplotColumns = book?.rolling_state?.subplotColumns || ['Main Plot'];
 
@@ -39,6 +56,33 @@ export function PlotGridView({
     () => buildPlotGridMatrix(chapters, plotGridCells, subplotColumns),
     [chapters, plotGridCells, subplotColumns]
   );
+
+  const updateScrollState = useCallback(() => {
+    const el = gridWrapperRef.current;
+    if (!el) return;
+    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    setScrollState({
+      hasHorizontalOverflow: maxScrollLeft > 4,
+      canScrollLeft: el.scrollLeft > 4,
+      canScrollRight: el.scrollLeft < maxScrollLeft - 4,
+    });
+  }, []);
+
+  useEffect(() => {
+    updateScrollState();
+    const timer = setTimeout(updateScrollState, 80);
+    window.addEventListener('resize', updateScrollState);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('resize', updateScrollState);
+    };
+  }, [columns.length, rows.length, updateScrollState]);
+
+  const scrollHorizontally = (delta) => {
+    const el = gridWrapperRef.current;
+    if (!el) return;
+    el.scrollBy({ left: delta, behavior: 'smooth' });
+  };
 
   const handleExportCsv = () => {
     const csv = plotGridToCsv(chapters, plotGridCells, subplotColumns);
@@ -52,6 +96,39 @@ export function PlotGridView({
       md,
       'text/markdown;charset=utf-8'
     );
+  };
+
+  const openAddSubplot = () => {
+    setAddSubplotModal({ name: '', saving: false, error: '' });
+  };
+
+  const handleSubmitSubplot = async (e) => {
+    e.preventDefault();
+    if (!addSubplotModal || addSubplotModal.saving || !onAddSubplotColumn) return;
+    const name = addSubplotModal.name.trim();
+    if (!name) {
+      setAddSubplotModal((prev) => (prev ? { ...prev, error: 'Enter a subplot name.' } : null));
+      return;
+    }
+    setAddSubplotModal((prev) => (prev ? { ...prev, saving: true, error: '' } : null));
+    try {
+      await onAddSubplotColumn(name);
+      setAddSubplotModal(null);
+      setTimeout(() => {
+        const el = gridWrapperRef.current;
+        if (el) el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
+      }, 80);
+    } catch (err) {
+      setAddSubplotModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              saving: false,
+              error: err?.message || 'Could not add subplot column.',
+            }
+          : null
+      );
+    }
   };
 
   const openScanPrompt = (row, cell) => {
@@ -122,8 +199,11 @@ export function PlotGridView({
     }
   };
 
+  const completedCount = chapters.filter((c) => c.status === 'completed').length;
+  const subplotCount = Math.max(0, columns.length - 1);
+
   return (
-    <section>
+    <section className="plot-grid-section">
       <header className="page-header">
         <div>
           <div className="page-eyebrow">{book.title} &middot; Narrative Architecture</div>
@@ -136,6 +216,48 @@ export function PlotGridView({
         </div>
 
         <div className="page-actions">
+          {onAddSubplotColumn && (
+            <button
+              type="button"
+              id="add-subplot-column-btn"
+              className="btn btn-secondary btn-sm"
+              onClick={openAddSubplot}
+            >
+              <Plus size={15} />
+              Add Subplot
+            </button>
+          )}
+          {onReanalyzeAll &&
+            (isAnalyzingSequential ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onStopSequentialAnalysis}
+              >
+                <Pause size={14} />
+                Pause ({analyzingChapterNumber ? `Ch. ${analyzingChapterNumber}` : 'Running'})
+              </button>
+            ) : (
+              completedCount > 0 && (
+                <button
+                  type="button"
+                  id="plot-grid-reanalyze-all-btn"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `Re-analyze all ${chapters.length} chapters sequentially to discover new subplots and refresh the entire Plot Grid? Existing portraits will be preserved.`
+                      )
+                    ) {
+                      onReanalyzeAll();
+                    }
+                  }}
+                >
+                  <RefreshCw size={14} />
+                  Re-analyze All
+                </button>
+              )
+            ))}
           <button
             type="button"
             id="export-plot-csv-btn"
@@ -168,21 +290,68 @@ export function PlotGridView({
           <p>Analyze one or more chapters to populate the Main Plot and Running Subplot threads.</p>
         </div>
       ) : (
-        <div className="plot-grid-wrapper">
-          <table className="plot-grid-table">
-            <thead>
-              <tr>
-                <th className="chapter-col-head">Chapter</th>
-                {columns.map((col, idx) => (
-                  <th
-                    key={col}
-                    className={idx === 0 || col.toLowerCase() === 'main plot' ? 'main-plot-col' : ''}
-                  >
-                    {col}
-                  </th>
-                ))}
-              </tr>
-            </thead>
+        <>
+          <div className="plot-grid-toolbar">
+            <div className="plot-grid-stats">
+              <span>
+                <strong>{rows.length}</strong> chapters &middot;{' '}
+                <strong>Main Plot</strong> +{' '}
+                <strong>
+                  {subplotCount} {subplotCount === 1 ? 'subplot' : 'subplots'}
+                </strong>
+              </span>
+              {scrollState.hasHorizontalOverflow && (
+                <span style={{ color: 'var(--ink-muted)' }}>
+                  &middot; Scroll sideways to view all threads
+                </span>
+              )}
+            </div>
+
+            {scrollState.hasHorizontalOverflow && (
+              <div className="plot-grid-scroll-controls">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => scrollHorizontally(-320)}
+                  disabled={!scrollState.canScrollLeft}
+                  aria-label="Scroll Plot Grid left"
+                >
+                  <ChevronLeft size={15} />
+                  Left
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => scrollHorizontally(320)}
+                  disabled={!scrollState.canScrollRight}
+                  aria-label="Scroll Plot Grid right"
+                >
+                  Right
+                  <ChevronRight size={15} />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div
+            ref={gridWrapperRef}
+            className="plot-grid-wrapper"
+            onScroll={updateScrollState}
+          >
+            <table className="plot-grid-table">
+              <thead>
+                <tr>
+                  <th className="chapter-col-head">Chapter</th>
+                  {columns.map((col, idx) => (
+                    <th
+                      key={col}
+                      className={idx === 0 || col.toLowerCase() === 'main plot' ? 'main-plot-col' : ''}
+                    >
+                      {col}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
             <tbody>
               {rows.map((row) => (
                 <tr key={row.chapterId}>
@@ -256,6 +425,7 @@ export function PlotGridView({
             </tbody>
           </table>
         </div>
+        </>
       )}
 
       {selectedCell && (
@@ -491,6 +661,106 @@ export function PlotGridView({
                 </>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {addSubplotModal && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-subplot-modal-title"
+          onClick={() => {
+            if (!addSubplotModal.saving) setAddSubplotModal(null);
+          }}
+        >
+          <div className="modal-dialog modal-narrow" onClick={(e) => e.stopPropagation()}>
+            <form onSubmit={handleSubmitSubplot}>
+              <div className="modal-header">
+                <div>
+                  <h2 id="add-subplot-modal-title">Add Subplot Column</h2>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={addSubplotModal.saving}
+                  onClick={() => setAddSubplotModal(null)}
+                  aria-label="Close add subplot dialog"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="modal-body">
+                <p
+                  style={{
+                    fontSize: '0.92rem',
+                    lineHeight: 1.6,
+                    color: 'var(--ink-secondary)',
+                    marginBottom: 14,
+                  }}
+                >
+                  Add a subplot or character arc column to the Plot Grid. Once added, click any{' '}
+                  <strong>—</strong> cell in that column to scan a chapter for events in that
+                  thread.
+                </p>
+
+                <div className="field-group">
+                  <label className="field-label" htmlFor="new-subplot-name-input">
+                    Subplot Thread Name
+                  </label>
+                  <input
+                    id="new-subplot-name-input"
+                    className="field-input"
+                    type="text"
+                    placeholder="e.g., The Sworn Brotherhood, Yellow Turban Rebellion"
+                    value={addSubplotModal.name}
+                    onChange={(e) =>
+                      setAddSubplotModal((prev) =>
+                        prev ? { ...prev, name: e.target.value, error: '' } : null
+                      )
+                    }
+                    autoFocus
+                  />
+                </div>
+
+                {addSubplotModal.error && (
+                  <div className="banner banner-error" role="alert" style={{ marginTop: 12, marginBottom: 0 }}>
+                    <span>{addSubplotModal.error}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={addSubplotModal.saving}
+                  onClick={() => setAddSubplotModal(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  id="confirm-add-subplot-btn"
+                  className="btn btn-primary btn-sm"
+                  disabled={addSubplotModal.saving}
+                >
+                  {addSubplotModal.saving ? (
+                    <>
+                      <Loader2 size={14} className="spin" />
+                      Adding…
+                    </>
+                  ) : (
+                    <>
+                      <Plus size={14} />
+                      Add Subplot
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

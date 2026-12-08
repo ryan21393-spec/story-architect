@@ -879,20 +879,74 @@
 }
 
 /* Interactive Plot Grid */
+.plot-grid-section {
+  width: 100%;
+  min-width: 0;
+}
+
+.plot-grid-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.plot-grid-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--ink-secondary);
+}
+
+.plot-grid-scroll-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .plot-grid-wrapper {
+  width: 100%;
+  max-width: 100%;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  overflow: auto;
-  max-height: calc(100vh - 250px);
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: calc(100vh - 280px);
   box-shadow: var(--shadow-xs);
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) var(--bg-subtle);
+}
+
+.plot-grid-wrapper::-webkit-scrollbar {
+  height: 11px;
+  width: 11px;
+}
+
+.plot-grid-wrapper::-webkit-scrollbar-track {
+  background: var(--bg-subtle);
+}
+
+.plot-grid-wrapper::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid var(--bg-subtle);
+}
+
+.plot-grid-wrapper::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-muted);
 }
 
 .plot-grid-table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  min-width: 680px;
 }
 
 .plot-grid-table th,
@@ -904,6 +958,13 @@
   text-align: left;
 }
 
+.plot-grid-table th:not(.chapter-col-head),
+.plot-grid-table td:not(.chapter-col-cell) {
+  width: 260px;
+  min-width: 240px;
+  max-width: 300px;
+}
+
 .plot-grid-table thead th {
   position: sticky;
   top: 0;
@@ -912,7 +973,6 @@
   font-size: 0.82rem;
   font-weight: 700;
   color: var(--ink-primary);
-  min-width: 210px;
 }
 
 .plot-grid-table thead th.main-plot-col {
@@ -924,9 +984,11 @@
   position: sticky;
   left: 0;
   z-index: 15;
-  min-width: 190px;
-  max-width: 220px;
+  width: 205px;
+  min-width: 205px;
+  max-width: 225px;
   background: var(--bg-sidebar);
+  box-shadow: 2px 0 6px rgba(31, 27, 24, 0.06);
 }
 
 .plot-grid-table td.chapter-col-cell {
@@ -935,8 +997,10 @@
   z-index: 5;
   background: var(--bg-surface);
   font-weight: 600;
-  min-width: 190px;
-  max-width: 220px;
+  width: 205px;
+  min-width: 205px;
+  max-width: 225px;
+  box-shadow: 2px 0 6px rgba(31, 27, 24, 0.06);
 }
 
 .plot-grid-cell-btn {

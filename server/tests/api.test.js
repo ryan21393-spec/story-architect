@@ -525,6 +525,16 @@ test('POST /api/analyze-chapter/plot-cell scans a single chapter for a subplot a
     assert.equal(notFoundData.cell, null);
     assert.equal(notFoundData.plotGridCells.length, countBefore);
     assert.match(notFoundData.rationale, /Nothing related/i);
+
+    // Add custom subplot column via PATCH /api/books/:bookId
+    const addColRes = await fetch(`${baseUrl}/api/books/${bookId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ addSubplotColumn: 'Yellow Turban Rebellion' }),
+    });
+    assert.equal(addColRes.status, 200);
+    const addColData = await addColRes.json();
+    assert.ok(addColData.book.rolling_state.subplotColumns.includes('Yellow Turban Rebellion'));
   });
 });
 
