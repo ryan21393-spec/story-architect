@@ -1,14 +1,20 @@
 import { useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   FileText,
   FileUp,
   Loader2,
   Plus,
   Sparkles,
+  Trash2,
   Type as TypeIcon,
   X,
 } from 'lucide-react';
-import { ACCEPTED_FILE_EXTENSIONS, parseUploadedFile } from '../utils/parsers/index.js';
+import {
+  ACCEPTED_FILE_EXTENSIONS,
+  parseMultipleUploadedFiles,
+} from '../utils/parsers/index.js';
 import {
   countWords,
   getNextLogicalChapterTitle,
@@ -32,12 +38,15 @@ export function AddChapterModal({
   const [savingMode, setSavingMode] = useState(''); // '' | 'save' | 'analyze'
   const fileInputRef = useRef(null);
 
-  const handleFileSelected = async (file) => {
-    if (!file) return;
+  const handleFilesSelected = async (fileList) => {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (files.length === 0) return;
     setError('');
-    setParsingStatus(`Reading "${file.name}"…`);
+    setParsingStatus(
+      files.length === 1 ? `Reading "${files[0].name}"…` : `Reading ${files.length} files…`
+    );
     try {
-      const parsed = await parseUploadedFile(file, (msg) => setParsingStatus(msg));
+      const parsed = await parseMultipleUploadedFiles(files, (msg) => setParsingStatus(msg));
       const list = (parsed.chapters || []).map((ch, idx) => ({
         title:
           parsed.chapters.length === 1 && ch.title === 'Chapter 1'
@@ -47,16 +56,28 @@ export function AddChapterModal({
       }));
       setParsedList(list);
     } catch (err) {
-      setError(err.message || 'Could not parse file.');
+      setError(err.message || 'Could not parse file(s).');
     } finally {
       setParsingStatus('');
     }
   };
 
+  const moveParsedChapter = (index, delta) => {
+    setParsedList((prev) => {
+      if (!prev) return prev;
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(index, 1);
+      copy.splice(target, 0, item);
+      return copy;
+    });
+  };
+
   const buildChaptersPayload = () => {
     if (mode === 'file') {
       if (!parsedList || parsedList.length === 0) {
-        throw new Error('Please upload a file first.');
+        throw new Error('Please upload one or more files first.');
       }
       return parsedList
         .map((c, idx) => ({
@@ -126,9 +147,9 @@ export function AddChapterModal({
       <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
-            <h2 id="add-chapter-modal-title">Add Next Chapter</h2>
+            <h2 id="add-chapter-modal-title">Add Next Chapter(s)</h2>
             <p style={{ fontSize: '0.85rem', color: 'var(--ink-muted)', marginTop: 2 }}>
-              Append a new chapter (or batch of chapters) to <strong>{bookTitle}</strong>.
+              Append one or multiple chapters to <strong>{bookTitle}</strong>.
             </p>
           </div>
           <button
@@ -164,7 +185,7 @@ export function AddChapterModal({
               }}
             >
               <FileUp size={15} />
-              Upload File (.pdf, .epub, .mobi, .azw3, .docx)
+              Upload File(s) (.pdf, .epub, .mobi, .azw3, .docx)
             </button>
           </div>
 
@@ -258,10 +279,10 @@ export function AddChapterModal({
                       <div className="empty-state-icon">
                         <FileText size={24} />
                       </div>
-                      <h3>Click to choose a file</h3>
+                      <h3>Click to select one or multiple chapter files</h3>
                       <p style={{ color: 'var(--ink-secondary)', fontSize: '0.88rem', marginTop: 6 }}>
-                        Supports PDF, EPUB, DRM-free Kindle (.mobi / .azw3), Word (.docx), and
-                        plain text.
+                        Select multiple PDFs at once (one per chapter) or a single multi-chapter
+                        PDF, EPUB, DRM-free Kindle (.mobi / .azw3), Word (.docx), or text file.
                       </p>
                     </>
                   )}
@@ -277,15 +298,15 @@ export function AddChapterModal({
                     }}
                   >
                     <span style={{ fontSize: '0.86rem', color: 'var(--ink-secondary)' }}>
-                      Detected <strong>{parsedList.length}</strong> section
-                      {parsedList.length === 1 ? '' : 's'} to append:
+                      Ready to append <strong>{parsedList.length}</strong> section
+                      {parsedList.length === 1 ? '' : 's'}:
                     </span>
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
                       onClick={() => setParsedList(null)}
                     >
-                      Choose Another File
+                      Choose Different Files
                     </button>
                   </div>
                   {parsedList.map((ch, idx) => (
@@ -306,6 +327,40 @@ export function AddChapterModal({
                         <span className="review-chapter-words">
                           {countWords(ch.raw_text).toLocaleString()} words
                         </span>
+                        <div className="review-chapter-actions">
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            disabled={idx === 0}
+                            onClick={() => moveParsedChapter(idx, -1)}
+                            title="Move up"
+                            aria-label="Move chapter up"
+                          >
+                            <ArrowUp size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            disabled={idx === parsedList.length - 1}
+                            onClick={() => moveParsedChapter(idx, 1)}
+                            title="Move down"
+                            aria-label="Move chapter down"
+                          >
+                            <ArrowDown size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            disabled={parsedList.length <= 1}
+                            onClick={() =>
+                              setParsedList((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            title="Remove"
+                            aria-label="Remove chapter"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -315,12 +370,13 @@ export function AddChapterModal({
               <input
                 ref={fileInputRef}
                 type="file"
+                multiple
                 accept={ACCEPTED_FILE_EXTENSIONS}
                 style={{ display: 'none' }}
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
+                  const files = e.target.files ? Array.from(e.target.files) : [];
                   e.target.value = '';
-                  if (file) handleFileSelected(file);
+                  if (files.length > 0) handleFilesSelected(files);
                 }}
               />
             </div>

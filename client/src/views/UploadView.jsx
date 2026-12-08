@@ -6,7 +6,10 @@ import {
   Sparkles,
   Type as TypeIcon,
 } from 'lucide-react';
-import { ACCEPTED_FILE_EXTENSIONS, parseUploadedFile } from '../utils/parsers/index.js';
+import {
+  ACCEPTED_FILE_EXTENSIONS,
+  parseMultipleUploadedFiles,
+} from '../utils/parsers/index.js';
 import { splitTextIntoChapters } from '../utils/chapterSplitter.js';
 import { ChapterReviewModal } from '../components/ChapterReviewModal.jsx';
 
@@ -28,16 +31,21 @@ export function UploadView({ onBookSaved, onCancel }) {
 
   const fileInputRef = useRef(null);
 
-  const handleFileSelected = async (file) => {
-    if (!file) return;
+  const handleFilesSelected = async (fileList) => {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (files.length === 0) return;
     setParseError('');
     setSaveError('');
-    setParsingStatus(`Inspecting "${file.name}"…`);
+    setParsingStatus(
+      files.length === 1
+        ? `Inspecting "${files[0].name}"…`
+        : `Inspecting ${files.length} chapter files…`
+    );
     try {
-      const parsed = await parseUploadedFile(file, (msg) => setParsingStatus(msg));
+      const parsed = await parseMultipleUploadedFiles(files, (msg) => setParsingStatus(msg));
       setReviewDraft(parsed);
     } catch (err) {
-      setParseError(err.message || 'Could not parse the selected file.');
+      setParseError(err.message || 'Could not parse the selected file(s).');
     } finally {
       setParsingStatus('');
     }
@@ -46,8 +54,8 @@ export function UploadView({ onBookSaved, onCancel }) {
   const handleDrop = (event) => {
     event.preventDefault();
     setDragging(false);
-    const file = event.dataTransfer?.files?.[0];
-    if (file) handleFileSelected(file);
+    const files = event.dataTransfer?.files;
+    if (files && files.length > 0) handleFilesSelected(files);
   };
 
   const handlePasteAnalyze = () => {
@@ -89,8 +97,8 @@ export function UploadView({ onBookSaved, onCancel }) {
           <div className="page-eyebrow">Client-Side Ingestion &amp; Splitting</div>
           <h1>Import a Story or Novel</h1>
           <p className="page-subtitle">
-            Parse manuscripts directly in your browser—no file uploads until you review, merge,
-            split, and confirm every chapter boundary.
+            Parse manuscripts directly in your browser—no file uploads until you review, reorder,
+            merge, split, and confirm every chapter boundary.
           </p>
         </div>
 
@@ -114,7 +122,7 @@ export function UploadView({ onBookSaved, onCancel }) {
           }}
         >
           <FileUp size={16} />
-          Upload File (.pdf, .epub, .mobi, .azw3, .docx)
+          Upload File(s) (.pdf, .epub, .mobi, .azw3, .docx)
         </button>
 
         <button
@@ -151,7 +159,7 @@ export function UploadView({ onBookSaved, onCancel }) {
               <Loader2 size={34} className="spin" style={{ color: 'var(--accent-primary)' }} />
               <h3>{parsingStatus}</h3>
               <p style={{ color: 'var(--ink-muted)', fontSize: '0.88rem' }}>
-                Extracting text and detecting chapter boundaries locally in your browser…
+                Extracting text and ordering chapters locally in your browser…
               </p>
             </div>
           ) : (
@@ -159,10 +167,10 @@ export function UploadView({ onBookSaved, onCancel }) {
               <div className="empty-state-icon">
                 <FileText size={26} />
               </div>
-              <h2>Drop your manuscript here, or click to browse</h2>
+              <h2>Drop your book or multiple chapter files here, or click to browse</h2>
               <p style={{ color: 'var(--ink-secondary)', marginTop: 8 }}>
-                Chapters are automatically detected and opened in an interactive Chapter Review
-                modal before saving.
+                Upload a complete novel in one file, or select multiple PDFs/documents at once
+                (e.g., one PDF per chapter) to combine and review them together.
               </p>
               <div className="format-chips">
                 <span className="format-chip">PDF (.pdf)</span>
@@ -181,12 +189,13 @@ export function UploadView({ onBookSaved, onCancel }) {
           <input
             ref={fileInputRef}
             type="file"
+            multiple
             accept={ACCEPTED_FILE_EXTENSIONS}
             style={{ display: 'none' }}
             onChange={(e) => {
-              const file = e.target.files?.[0];
+              const files = e.target.files ? Array.from(e.target.files) : [];
               e.target.value = '';
-              if (file) handleFileSelected(file);
+              if (files.length > 0) handleFilesSelected(files);
             }}
           />
         </div>

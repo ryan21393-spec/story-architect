@@ -7,6 +7,25 @@ import {
   splitChapterAtIndex,
   splitTextIntoChapters,
 } from '../src/utils/chapterSplitter.js';
+import { sortChapterFiles } from '../src/utils/parsers/index.js';
+
+test('sortChapterFiles orders Prologue first, numeric chapters naturally, and Epilogue last', () => {
+  const input = [
+    { name: 'Chapter 10.pdf' },
+    { name: 'Epilogue.pdf' },
+    { name: 'Chapter 2.pdf' },
+    { name: 'Prologue.pdf' },
+    { name: 'Chapter 1.pdf' },
+  ];
+  const sorted = sortChapterFiles(input).map((f) => f.name);
+  assert.deepEqual(sorted, [
+    'Prologue.pdf',
+    'Chapter 1.pdf',
+    'Chapter 2.pdf',
+    'Chapter 10.pdf',
+    'Epilogue.pdf',
+  ]);
+});
 
 test('getChapterDisplayInfo labels Prologue without calling it Chapter 1 and numbers following chapters from 1', () => {
   const chapters = [

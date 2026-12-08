@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowDownToLine,
+  ArrowUp,
   ArrowUpToLine,
   ChevronDown,
   ChevronUp,
@@ -57,6 +59,17 @@ export function ChapterReviewModal({
   const handleMerge = (firstIndex, secondIndex) => {
     setChapters((prev) => mergeChapters(prev, firstIndex, secondIndex));
     setSplitHint('');
+  };
+
+  const handleMove = (index, delta) => {
+    setChapters((prev) => {
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(target, 0, moved);
+      return renumberChapters(copy);
+    });
   };
 
   const handleSplitAtCursor = (index, chapterId) => {
@@ -209,6 +222,28 @@ export function ChapterReviewModal({
                           Merge Down
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => handleMove(index, -1)}
+                        disabled={index === 0}
+                        title="Move chapter up"
+                        aria-label={`Move ${displayInfo.badgeLabel} up`}
+                      >
+                        <ArrowUp size={15} />
+                      </button>
+
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => handleMove(index, 1)}
+                        disabled={index === chapters.length - 1}
+                        title="Move chapter down"
+                        aria-label={`Move ${displayInfo.badgeLabel} down`}
+                      >
+                        <ArrowDown size={15} />
+                      </button>
 
                       <button
                         type="button"
