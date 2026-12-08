@@ -566,19 +566,28 @@
   position: relative;
   background: var(--bg-subtle);
   border-bottom: 1px solid var(--border-subtle);
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 16 / 9;
   overflow: hidden;
 }
 
 .visual-card-media.portrait {
-  aspect-ratio: 4 / 3;
+  aspect-ratio: 3 / 4;
+}
+
+.visual-card-media.square {
+  aspect-ratio: 1 / 1;
 }
 
 .visual-card-media img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center;
   display: block;
+}
+
+.visual-card-media.portrait img {
+  object-position: center 15%;
 }
 
 .visual-card-placeholder {

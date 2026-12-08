@@ -54,9 +54,12 @@ export function VisualCard({
     }
   };
 
+  const mediaRatioClass =
+    entityType === 'character' ? 'portrait' : entityType === 'item' ? 'square' : '';
+
   return (
     <article className="visual-card">
-      <div className={`visual-card-media ${entityType === 'character' ? 'portrait' : ''}`}>
+      <div className={`visual-card-media ${mediaRatioClass}`}>
         {imageUrl ? (
           <img src={imageUrl} alt={title} loading="lazy" />
         ) : (

@@ -310,6 +310,9 @@ export function createGeminiService(config) {
 
       const artDirection = [
         'Fine editorial book illustration, painterly gouache and warm oil texture, cinematic chiaroscuro lighting, rich archival color palette, museum-grade detail, strictly no text, no letters, no labels, no watermarks.',
+        entityType === 'character'
+          ? 'Compose as a well-framed bust or waist-up portrait with generous headroom above the character’s head, hair, or headwear so the entire face and top of the head fit comfortably inside the frame.'
+          : '',
         title ? `Subject: ${title}.` : '',
         prompt,
       ]
