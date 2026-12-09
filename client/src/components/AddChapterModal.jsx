@@ -1,11 +1,16 @@
 import { useRef, useState } from 'react';
 import {
   ArrowDown,
+  ArrowDownToLine,
   ArrowUp,
+  ArrowUpToLine,
+  ChevronDown,
+  ChevronUp,
   FileText,
   FileUp,
   Loader2,
   Plus,
+  Scissors,
   Sparkles,
   Trash2,
   Type as TypeIcon,
@@ -17,7 +22,12 @@ import {
 } from '../utils/parsers/index.js';
 import {
   countWords,
+  getChapterDisplayInfo,
   getNextLogicalChapterTitle,
+  isPrologueTitle,
+  mergeChapters,
+  renumberChapters,
+  splitChapterAtIndex,
   splitTextIntoChapters,
 } from '../utils/chapterSplitter.js';
 import { PdfDetectionModeControl } from './PdfDetectionModeControl.jsx';
@@ -35,11 +45,15 @@ export function AddChapterModal({
   const [lastFiles, setLastFiles] = useState([]);
   const [title, setTitle] = useState(suggestedTitle);
   const [rawText, setRawText] = useState('');
-  const [parsedList, setParsedList] = useState(null); // null when pasting single, or array from file/multi-split
+  const [parsedList, setParsedList] = useState(null); // array when reviewing detected chapters
+  const [reviewSource, setReviewSource] = useState('file'); // 'file' | 'paste'
+  const [expandedId, setExpandedId] = useState(null);
+  const [splitHint, setSplitHint] = useState('');
   const [parsingStatus, setParsingStatus] = useState('');
   const [error, setError] = useState('');
   const [savingMode, setSavingMode] = useState(''); // '' | 'save' | 'analyze'
   const fileInputRef = useRef(null);
+  const textareaRefs = useRef({});
 
   const handleFilesSelected = async (fileList, overrideMode = null) => {
     const files = Array.from(fileList || []).filter(Boolean);
@@ -47,6 +61,7 @@ export function AddChapterModal({
     const activeMode = overrideMode || chapterDetectionMode;
     setLastFiles(files);
     setError('');
+    setSplitHint('');
     setParsingStatus(
       files.length === 1 ? `Reading "${files[0].name}"…` : `Reading ${files.length} files…`
     );
@@ -56,19 +71,52 @@ export function AddChapterModal({
         (msg) => setParsingStatus(msg),
         { chapterDetectionMode: activeMode }
       );
-      const list = (parsed.chapters || []).map((ch, idx) => ({
-        title:
-          parsed.chapters.length === 1 && ch.title === 'Chapter 1'
-            ? suggestedTitle
-            : ch.title || `Chapter ${existingChapters.length + idx + 1}`,
-        raw_text: ch.raw_text,
-      }));
+      const list = renumberChapters(
+        (parsed.chapters || []).map((ch, idx) => ({
+          id: ch.id,
+          title:
+            parsed.chapters.length === 1 && ch.title === 'Chapter 1'
+              ? suggestedTitle
+              : ch.title || `Chapter ${existingChapters.length + idx + 1}`,
+          raw_text: ch.raw_text,
+        }))
+      );
+      setReviewSource('file');
       setParsedList(list);
+      setExpandedId(null);
     } catch (err) {
       setError(err.message || 'Could not parse file(s).');
     } finally {
       setParsingStatus('');
     }
+  };
+
+  const handleDetectPastedChapters = () => {
+    setError('');
+    setSplitHint('');
+    if (!rawText.trim()) {
+      setError('Please paste chapter text first.');
+      return;
+    }
+    const detected = splitTextIntoChapters(rawText);
+    if (detected.length === 0) {
+      setError('Could not detect any readable text.');
+      return;
+    }
+    const list = renumberChapters(
+      detected.map((ch, idx) => {
+        if (detected.length === 1 && ch.title === 'Chapter 1' && title.trim()) {
+          return { ...ch, title: title.trim() };
+        }
+        return {
+          ...ch,
+          title: ch.title || `Chapter ${existingChapters.length + idx + 1}`,
+        };
+      })
+    );
+    setReviewSource('paste');
+    setParsedList(list);
+    setExpandedId(null);
   };
 
   const moveParsedChapter = (index, delta) => {
@@ -79,21 +127,47 @@ export function AddChapterModal({
       const copy = [...prev];
       const [item] = copy.splice(index, 1);
       copy.splice(target, 0, item);
-      return copy;
+      return renumberChapters(copy);
     });
   };
 
+  const handleMergeParsed = (firstIndex, secondIndex) => {
+    setSplitHint('');
+    setParsedList((prev) => (prev ? mergeChapters(prev, firstIndex, secondIndex) : prev));
+  };
+
+  const handleSplitParsedAtCursor = (index, chapterId) => {
+    const textarea = textareaRefs.current[chapterId];
+    if (!textarea) return;
+    const cursorPos = textarea.selectionStart;
+    if (!cursorPos || cursorPos <= 0 || cursorPos >= textarea.value.length) {
+      setSplitHint('Place your cursor inside the chapter text where you want the new chapter to start.');
+      return;
+    }
+    setSplitHint('');
+    setParsedList((prev) => (prev ? splitChapterAtIndex(prev, index, cursorPos) : prev));
+  };
+
   const buildChaptersPayload = () => {
-    if (mode === 'file') {
-      if (!parsedList || parsedList.length === 0) {
-        throw new Error('Please upload one or more files first.');
+    const activeReviewList =
+      parsedList && ((mode === 'file' && reviewSource === 'file') || (mode === 'paste' && reviewSource === 'paste'))
+        ? parsedList
+        : null;
+
+    if (activeReviewList) {
+      if (activeReviewList.length === 0) {
+        throw new Error('At least one non-empty chapter is required.');
       }
-      return parsedList
+      return activeReviewList
         .map((c, idx) => ({
           title: c.title.trim() || `Chapter ${existingChapters.length + idx + 1}`,
           raw_text: c.raw_text.trim(),
         }))
         .filter((c) => c.raw_text.length > 0);
+    }
+
+    if (mode === 'file') {
+      throw new Error('Please upload one or more files first.');
     }
 
     if (!rawText.trim()) {
@@ -144,6 +218,202 @@ export function AddChapterModal({
   };
 
   const busy = Boolean(savingMode) || Boolean(parsingStatus);
+  const showingReviewList =
+    Boolean(parsedList) &&
+    ((mode === 'file' && reviewSource === 'file') || (mode === 'paste' && reviewSource === 'paste'));
+
+  const previewNewChapters = showingReviewList
+    ? parsedList.map((ch, idx) => ({
+        ...ch,
+        chapter_number: existingChapters.length + idx + 1,
+      }))
+    : [];
+  const previewAllChapters = [...existingChapters, ...previewNewChapters];
+  const reviewTotalWords = showingReviewList
+    ? parsedList.reduce((acc, ch) => acc + countWords(ch.raw_text), 0)
+    : 0;
+
+  const renderReviewList = () => (
+    <div className="review-chapter-list">
+      {splitHint && <div className="banner banner-warning" style={{ marginBottom: 0 }}>{splitHint}</div>}
+
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: 10,
+          flexWrap: 'wrap',
+          marginBottom: 4,
+        }}
+      >
+        <span style={{ fontSize: '0.86rem', color: 'var(--ink-secondary)' }}>
+          Detected <strong>{parsedList.length}</strong> section
+          {parsedList.length === 1 ? '' : 's'} &middot;{' '}
+          <strong>{reviewTotalWords.toLocaleString()}</strong> total words
+        </span>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          disabled={busy}
+          onClick={() => {
+            setParsedList(null);
+            setExpandedId(null);
+            setSplitHint('');
+            if (reviewSource === 'file') setLastFiles([]);
+          }}
+        >
+          {reviewSource === 'file' ? 'Choose Different Files' : 'Back to Paste Text'}
+        </button>
+      </div>
+
+      {parsedList.map((ch, idx) => {
+        const previewCh = previewNewChapters[idx];
+        const displayInfo = getChapterDisplayInfo(previewCh, previewAllChapters);
+        const isExpanded = expandedId === ch.id;
+        const isPrologue = isPrologueTitle(ch.title);
+        return (
+          <div key={ch.id} className="review-chapter-item">
+            <div className="review-chapter-row">
+              <span className="review-chapter-num">{displayInfo.badgeLabel}</span>
+              <input
+                type="text"
+                className="review-chapter-title-input"
+                aria-label={`${displayInfo.badgeLabel} title`}
+                value={ch.title}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setParsedList((prev) =>
+                    prev.map((item, i) => (i === idx ? { ...item, title: val } : item))
+                  );
+                }}
+              />
+              <span className="review-chapter-words">
+                {countWords(ch.raw_text).toLocaleString()} words
+              </span>
+
+              <div className="review-chapter-actions">
+                {existingChapters.length === 0 && idx === 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      const nextTitle = isPrologue ? 'Chapter 1' : 'Prologue';
+                      setParsedList((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, title: nextTitle } : item))
+                      );
+                    }}
+                  >
+                    {isPrologue ? 'Mark Ch. 1' : 'Mark Prologue'}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setExpandedId(isExpanded ? null : ch.id)}
+                  title="Inspect or split chapter text"
+                >
+                  {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  {isExpanded ? 'Hide Text' : 'Edit / Split'}
+                </button>
+
+                {idx > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => handleMergeParsed(idx - 1, idx)}
+                    title="Merge with previous chapter"
+                  >
+                    <ArrowUpToLine size={14} />
+                    Merge Up
+                  </button>
+                )}
+
+                {idx < parsedList.length - 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => handleMergeParsed(idx, idx + 1)}
+                    title="Merge with next chapter"
+                  >
+                    <ArrowDownToLine size={14} />
+                    Merge Down
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={idx === 0}
+                  onClick={() => moveParsedChapter(idx, -1)}
+                  title="Move up"
+                  aria-label={`Move ${displayInfo.badgeLabel} up`}
+                >
+                  <ArrowUp size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={idx === parsedList.length - 1}
+                  onClick={() => moveParsedChapter(idx, 1)}
+                  title="Move down"
+                  aria-label={`Move ${displayInfo.badgeLabel} down`}
+                >
+                  <ArrowDown size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={parsedList.length <= 1}
+                  onClick={() =>
+                    setParsedList((prev) => renumberChapters(prev.filter((_, i) => i !== idx)))
+                  }
+                  title="Remove"
+                  aria-label={`Remove ${displayInfo.badgeLabel}`}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            </div>
+
+            {isExpanded && (
+              <div className="review-chapter-editor">
+                <div className="review-split-bar">
+                  <span>
+                    Click inside the chapter text below to set a split point, then click{' '}
+                    <strong>Split at Cursor</strong>.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => handleSplitParsedAtCursor(idx, ch.id)}
+                  >
+                    <Scissors size={14} />
+                    Split at Cursor
+                  </button>
+                </div>
+                <textarea
+                  ref={(el) => {
+                    textareaRefs.current[ch.id] = el;
+                  }}
+                  className="textarea-input"
+                  style={{ minHeight: 200 }}
+                  value={ch.raw_text}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setParsedList((prev) =>
+                      prev.map((item, i) => (i === idx ? { ...item, raw_text: val } : item))
+                    );
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div
@@ -158,7 +428,8 @@ export function AddChapterModal({
           <div>
             <h2 id="add-chapter-modal-title">Add Next Chapter(s)</h2>
             <p style={{ fontSize: '0.85rem', color: 'var(--ink-muted)', marginTop: 2 }}>
-              Append one or multiple chapters to <strong>{bookTitle}</strong>.
+              Append one or multiple chapters to <strong>{bookTitle}</strong> — upload a multi-chapter
+              book file, multiple chapter PDFs, or pasted text.
             </p>
           </div>
           <button
@@ -180,6 +451,7 @@ export function AddChapterModal({
               onClick={() => {
                 setMode('paste');
                 setError('');
+                setSplitHint('');
               }}
             >
               <TypeIcon size={15} />
@@ -191,6 +463,7 @@ export function AddChapterModal({
               onClick={() => {
                 setMode('file');
                 setError('');
+                setSplitHint('');
               }}
             >
               <FileUp size={15} />
@@ -201,78 +474,108 @@ export function AddChapterModal({
           {error && <div className="banner banner-error" style={{ marginBottom: 0 }}>{error}</div>}
 
           {mode === 'paste' ? (
-            <>
-              <div className="field-group">
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <label className="field-label" htmlFor="add-chapter-title">
-                    Chapter / Section Title
-                  </label>
-                  <div style={{ display: 'flex', gap: 6 }}>
+            showingReviewList ? (
+              renderReviewList()
+            ) : (
+              <>
+                <div className="field-group">
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <label className="field-label" htmlFor="add-chapter-title">
+                      Chapter / Section Title (for single chapter)
+                    </label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="chapter-jump-chip"
+                        onClick={() => setTitle(suggestedTitle)}
+                      >
+                        {suggestedTitle}
+                      </button>
+                      <button
+                        type="button"
+                        className="chapter-jump-chip"
+                        onClick={() => setTitle('Prologue')}
+                      >
+                        Prologue
+                      </button>
+                      <button
+                        type="button"
+                        className="chapter-jump-chip"
+                        onClick={() => setTitle('Epilogue')}
+                      >
+                        Epilogue
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    id="add-chapter-title"
+                    className="text-input"
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder={`e.g., ${suggestedTitle}: Into the Storm`}
+                  />
+                </div>
+
+                <div className="field-group">
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <label className="field-label" htmlFor="add-chapter-raw-text">
+                      Chapter Text (or paste multiple chapters with headings / [9])
+                    </label>
                     <button
                       type="button"
-                      className="chapter-jump-chip"
-                      onClick={() => setTitle(suggestedTitle)}
+                      className="btn btn-secondary btn-sm"
+                      disabled={!rawText.trim() || busy}
+                      onClick={handleDetectPastedChapters}
                     >
-                      {suggestedTitle}
-                    </button>
-                    <button
-                      type="button"
-                      className="chapter-jump-chip"
-                      onClick={() => setTitle('Prologue')}
-                    >
-                      Prologue
-                    </button>
-                    <button
-                      type="button"
-                      className="chapter-jump-chip"
-                      onClick={() => setTitle('Epilogue')}
-                    >
-                      Epilogue
+                      <Scissors size={14} />
+                      Detect Chapters &amp; Review
                     </button>
                   </div>
+                  <textarea
+                    id="add-chapter-raw-text"
+                    className="textarea-input"
+                    style={{ minHeight: 230 }}
+                    value={rawText}
+                    onChange={(e) => setRawText(e.target.value)}
+                    placeholder="Paste the next chapter (or multiple chapters) here…"
+                  />
                 </div>
-                <input
-                  id="add-chapter-title"
-                  className="text-input"
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder={`e.g., ${suggestedTitle}: Into the Storm`}
-                />
-              </div>
-
-              <div className="field-group">
-                <label className="field-label" htmlFor="add-chapter-raw-text">
-                  Chapter Text (or paste multiple chapters with headings)
-                </label>
-                <textarea
-                  id="add-chapter-raw-text"
-                  className="textarea-input"
-                  style={{ minHeight: 230 }}
-                  value={rawText}
-                  onChange={(e) => setRawText(e.target.value)}
-                  placeholder="Paste the next chapter here…"
-                />
-              </div>
-            </>
+              </>
+            )
           ) : (
             <div>
               <PdfDetectionModeControl
                 compact
                 value={chapterDetectionMode}
                 disabled={busy}
+                label={
+                  parsingStatus
+                    ? 'Scanning PDF page formatting…'
+                    : showingReviewList
+                      ? 'Switch PDF Chapter Detection Format'
+                      : 'PDF Chapter Break Format (single-file multi-chapter PDFs)'
+                }
                 onChange={(nextMode) => {
                   setChapterDetectionMode(nextMode);
                   if (
-                    parsedList &&
+                    showingReviewList &&
                     lastFiles.length === 1 &&
                     lastFiles[0]?.name?.toLowerCase().endsWith('.pdf')
                   ) {
@@ -280,7 +583,7 @@ export function AddChapterModal({
                   }
                 }}
               />
-              {!parsedList ? (
+              {!showingReviewList ? (
                 <div
                   className="upload-dropzone"
                   style={{ padding: '32px 20px' }}
@@ -303,92 +606,17 @@ export function AddChapterModal({
                       <div className="empty-state-icon">
                         <FileText size={24} />
                       </div>
-                      <h3>Click to select one or multiple chapter files</h3>
+                      <h3>Click to upload a multi-chapter file or multiple chapter files</h3>
                       <p style={{ color: 'var(--ink-secondary)', fontSize: '0.88rem', marginTop: 6 }}>
-                        Select multiple PDFs at once (one per chapter) or a single multi-chapter
-                        PDF, EPUB, DRM-free Kindle (.mobi / .azw3), Word (.docx), or text file.
+                        Upload one PDF/EPUB/MOBI/AZW3/DOCX/TXT containing multiple chapters (it will
+                        split and let you review/edit/merge them), or select multiple chapter files at
+                        once.
                       </p>
                     </>
                   )}
                 </div>
               ) : (
-                <div className="review-chapter-list">
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      marginBottom: 4,
-                    }}
-                  >
-                    <span style={{ fontSize: '0.86rem', color: 'var(--ink-secondary)' }}>
-                      Ready to append <strong>{parsedList.length}</strong> section
-                      {parsedList.length === 1 ? '' : 's'}:
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => setParsedList(null)}
-                    >
-                      Choose Different Files
-                    </button>
-                  </div>
-                  {parsedList.map((ch, idx) => (
-                    <div key={idx} className="review-chapter-item">
-                      <div className="review-chapter-row">
-                        <span className="review-chapter-num">+{idx + 1}</span>
-                        <input
-                          type="text"
-                          className="review-chapter-title-input"
-                          value={ch.title}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setParsedList((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, title: val } : item))
-                            );
-                          }}
-                        />
-                        <span className="review-chapter-words">
-                          {countWords(ch.raw_text).toLocaleString()} words
-                        </span>
-                        <div className="review-chapter-actions">
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            disabled={idx === 0}
-                            onClick={() => moveParsedChapter(idx, -1)}
-                            title="Move up"
-                            aria-label="Move chapter up"
-                          >
-                            <ArrowUp size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            disabled={idx === parsedList.length - 1}
-                            onClick={() => moveParsedChapter(idx, 1)}
-                            title="Move down"
-                            aria-label="Move chapter down"
-                          >
-                            <ArrowDown size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            disabled={parsedList.length <= 1}
-                            onClick={() =>
-                              setParsedList((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                            title="Remove"
-                            aria-label="Remove chapter"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                renderReviewList()
               )}
 
               <input

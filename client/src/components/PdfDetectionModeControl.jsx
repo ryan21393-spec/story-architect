@@ -1,4 +1,4 @@
-import { AlignCenter, BookOpenText } from 'lucide-react';
+import { AlignCenter, BookOpenText, Brackets } from 'lucide-react';
 
 export function PdfDetectionModeControl({
   value = 'standard',
@@ -44,6 +44,25 @@ export function PdfDetectionModeControl({
             <div className="detection-mode-desc">
               Detects unnumbered chapters where a bold title is centered at the top of a page (e.g.,{' '}
               <em>Jurassic Park</em>).
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          role="radio"
+          id={compact ? 'mode-centered-bracket-compact' : 'mode-centered-bracket'}
+          aria-checked={value === 'centered-bracket-top'}
+          disabled={disabled}
+          className={`detection-mode-card ${value === 'centered-bracket-top' ? 'active' : ''}`}
+          onClick={() => onChange('centered-bracket-top')}
+        >
+          <Brackets size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+          <div>
+            <div className="detection-mode-title">Bracketed Numbers ([1], [9])</div>
+            <div className="detection-mode-desc">
+              Detects chapters separated by a page break with a centered number in brackets at the
+              top (e.g., <em>Dungeon Crawler Carl</em>).
             </div>
           </div>
         </button>

@@ -2,6 +2,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   normalizeTextLineEndings,
+  splitPdfPagesByBracketedNumberHeadings,
   splitPdfPagesByCenteredBoldHeadings,
   splitTextIntoChapters,
 } from '../chapterSplitter.js';
@@ -69,8 +70,9 @@ function finalizeReconstructedLine(spans, page, styles) {
 
   for (const s of ordered) {
     const len = s.str.trim().length || 1;
+    const estWidth = s.width > 0 ? s.width : len * Math.max(6, s.fontSize || 12) * 0.48;
     minX = Math.min(minX, s.x);
-    maxX = Math.max(maxX, s.x + Math.max(0, s.width));
+    maxX = Math.max(maxX, s.x + Math.max(0, estWidth));
     totalChars += len;
     fontSizeWeighted += s.fontSize * len;
 
@@ -122,7 +124,8 @@ export async function parsePdfFile(file, onProgress, options = {}) {
     // Metadata is optional
   }
 
-  const useLayoutDetection = options.chapterDetectionMode === 'centered-bold-top';
+  const needsBoldFontDetection = options.chapterDetectionMode === 'centered-bold-top';
+  const collectStructuredPages = !options.singleChapterPerFile;
   const pageTexts = [];
   const structuredPages = [];
 
@@ -131,10 +134,10 @@ export async function parsePdfFile(file, onProgress, options = {}) {
       onProgress(`Reading PDF page ${pageNum} of ${pdf.numPages}…`);
     }
     const page = await pdf.getPage(pageNum);
-    const viewport = useLayoutDetection ? page.getViewport({ scale: 1 }) : null;
+    const viewport = collectStructuredPages ? page.getViewport({ scale: 1 }) : null;
     const textContent = await page.getTextContent();
 
-    if (useLayoutDetection) {
+    if (needsBoldFontDetection) {
       // Load font objects into page.commonObjs when any font on this page is not yet resolved
       const hasUnresolvedFont = (textContent.items || []).some(
         (it) => it?.fontName && !page.commonObjs.has(it.fontName)
@@ -189,13 +192,16 @@ export async function parsePdfFile(file, onProgress, options = {}) {
     }
 
     if (lines.length > 0) {
-      // Ensure top-to-bottom visual reading order (higher y first) when using layout detection
-      const orderedLines = useLayoutDetection
-        ? [...lines].sort((a, b) => (b.y ?? 0) - (a.y ?? 0))
-        : lines;
+      // Ensure top-to-bottom visual reading order (higher y first) for layout detection
+      const orderedLines = [...lines].sort((a, b) => (b.y ?? 0) - (a.y ?? 0));
+      const textLines =
+        options.chapterDetectionMode === 'centered-bold-top' ||
+        options.chapterDetectionMode === 'centered-bracket-top'
+          ? orderedLines
+          : lines;
 
-      pageTexts.push(orderedLines.map((l) => l.text).join('\n'));
-      if (useLayoutDetection) {
+      pageTexts.push(textLines.map((l) => l.text).join('\n'));
+      if (collectStructuredPages) {
         structuredPages.push({
           pageNumber: pageNum,
           pageWidth: viewport?.width || 612,
@@ -213,15 +219,34 @@ export async function parsePdfFile(file, onProgress, options = {}) {
     );
   }
 
-  const chapters = options.singleChapterPerFile
-    ? [{ id: `pdf-ch-${Date.now()}`, chapter_number: 1, title: '', raw_text: fullText }]
-    : useLayoutDetection
-      ? splitPdfPagesByCenteredBoldHeadings(structuredPages, {
-          allowFallbackSplit: options.allowFallbackSplit !== false,
+  let chapters;
+  if (options.singleChapterPerFile) {
+    chapters = [{ id: `pdf-ch-${Date.now()}`, chapter_number: 1, title: '', raw_text: fullText }];
+  } else if (options.chapterDetectionMode === 'centered-bold-top') {
+    chapters = splitPdfPagesByCenteredBoldHeadings(structuredPages, {
+      allowFallbackSplit: options.allowFallbackSplit !== false,
+    });
+  } else if (options.chapterDetectionMode === 'centered-bracket-top') {
+    chapters = splitPdfPagesByBracketedNumberHeadings(structuredPages, {
+      allowFallbackSplit: options.allowFallbackSplit !== false,
+    });
+  } else {
+    const hasExplicitStandardWordHeadings =
+      /^\s*(?:#{1,3}\s+)?(?:chapter|ch\.?|prologue|epilogue)\b/im.test(fullText);
+    const autoBracketed = !hasExplicitStandardWordHeadings
+      ? splitPdfPagesByBracketedNumberHeadings(structuredPages, {
+          allowFallbackSplit: false,
+          minBracketedMatches: 2,
         })
-      : splitTextIntoChapters(fullText, {
-          allowFallbackSplit: options.allowFallbackSplit !== false,
-        });
+      : null;
+
+    chapters =
+      autoBracketed && autoBracketed.length > 0
+        ? autoBracketed
+        : splitTextIntoChapters(fullText, {
+            allowFallbackSplit: options.allowFallbackSplit !== false,
+          });
+  }
 
   return {
     title,

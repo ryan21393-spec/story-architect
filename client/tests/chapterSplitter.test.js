@@ -5,6 +5,7 @@ import {
   getNextLogicalChapterTitle,
   mergeChapters,
   splitChapterAtIndex,
+  splitPdfPagesByBracketedNumberHeadings,
   splitPdfPagesByCenteredBoldHeadings,
   splitTextIntoChapters,
 } from '../src/utils/chapterSplitter.js';
@@ -267,5 +268,143 @@ test('splitPdfPagesByCenteredBoldHeadings splits on unnumbered bold centered top
   assert.ok(!chapters[0].raw_text.includes('JURASSIC PARK'));
   assert.match(chapters[1].raw_text, /Bunkers and Mainframes/);
   assert.match(chapters[2].raw_text, /automated animal census/);
+});
+
+test('splitPdfPagesByBracketedNumberHeadings detects centered [9], [10], [ 11 ] page-top chapter breaks and ignores running headers/system messages', () => {
+  const pageWidth = 612;
+  const pageHeight = 792;
+  const proseLine = (text, y) => ({
+    text,
+    minX: 72,
+    maxX: 540,
+    y,
+    fontSize: 11,
+    isBold: false,
+    fontName: 'BodySerif',
+  });
+  const runningHeader = (text) => ({
+    text,
+    minX: 230,
+    maxX: 382,
+    y: 748,
+    fontSize: 9,
+    isBold: false,
+    fontName: 'BodySerif',
+  });
+  const bracketMarker = (text, y = 695) => ({
+    text,
+    minX: 294,
+    maxX: 318,
+    y,
+    fontSize: 12,
+    isBold: false,
+    fontName: 'BodySerif',
+  });
+
+  const pages = [
+    // Chapter 9
+    {
+      pageNumber: 1,
+      pageWidth,
+      pageHeight,
+      lines: [
+        runningHeader('DUNGEON CRAWLER CARL'),
+        bracketMarker('[9]'),
+        proseLine('We stepped off the glowing staircase onto the third floor of the dungeon.', 640),
+        proseLine('[New Achievement! Floor Explorer!] Donut gasped as the notification chimed.', 620),
+        { text: '112', minX: 300, maxX: 318, y: 42, fontSize: 9, isBold: false },
+      ],
+    },
+    // Continuation of Chapter 9 with a centered system bracket lower down that is NOT a chapter number
+    {
+      pageNumber: 2,
+      pageWidth,
+      pageHeight,
+      lines: [
+        runningHeader('DUNGEON CRAWLER CARL'),
+        proseLine('Mordecai adjusted his spectacles and pointed toward the iron archway ahead.', 660),
+        { text: '[100 Gold]', minX: 270, maxX: 342, y: 500, fontSize: 11, isBold: false },
+        proseLine('Carl checked the inventory menu before opening the heavy wooden door.', 460),
+        { text: '113', minX: 300, maxX: 318, y: 42, fontSize: 9, isBold: false },
+      ],
+    },
+    // Chapter 10
+    {
+      pageNumber: 3,
+      pageWidth,
+      pageHeight,
+      lines: [
+        runningHeader('DUNGEON CRAWLER CARL'),
+        bracketMarker('[10]'),
+        proseLine('The goblin shamans gathered around the simmering cauldron in the cavern.', 640),
+        { text: '114', minX: 300, maxX: 318, y: 42, fontSize: 9, isBold: false },
+      ],
+    },
+    // Chapter 11 with spaced brackets from pdfjs spans + bottom footnote [1]
+    {
+      pageNumber: 4,
+      pageWidth,
+      pageHeight,
+      lines: [
+        runningHeader('DUNGEON CRAWLER CARL'),
+        bracketMarker('[ 11 ]'),
+        proseLine('Across the flooded station, the countdown timer flickered crimson overhead.', 640),
+        { text: '[1]', minX: 294, maxX: 318, y: 120, fontSize: 9, isBold: false },
+        { text: '115', minX: 300, maxX: 318, y: 42, fontSize: 9, isBold: false },
+      ],
+    },
+  ];
+
+  const chapters = splitPdfPagesByBracketedNumberHeadings(pages);
+  assert.deepEqual(
+    chapters.map((c) => ({ num: c.chapter_number, title: c.title })),
+    [
+      { num: 1, title: 'Chapter 9' },
+      { num: 2, title: 'Chapter 10' },
+      { num: 3, title: 'Chapter 11' },
+    ]
+  );
+  assert.match(chapters[0].raw_text, /third floor of the dungeon/);
+  assert.match(chapters[0].raw_text, /Mordecai adjusted his spectacles/);
+  assert.match(chapters[0].raw_text, /\[100 Gold\]/);
+  assert.ok(!chapters[0].raw_text.includes('DUNGEON CRAWLER CARL'));
+  assert.match(chapters[1].raw_text, /goblin shamans/);
+  assert.match(chapters[2].raw_text, /countdown timer flickered/);
+
+  // Auto-detection guard returns null when no bracketed headings are present
+  const nonBracketPages = [
+    {
+      pageNumber: 1,
+      pageWidth,
+      pageHeight,
+      lines: [
+        proseLine('Just normal prose without bracketed chapter markers on this page.', 680),
+      ],
+    },
+  ];
+  assert.equal(
+    splitPdfPagesByBracketedNumberHeadings(nonBracketPages, { minBracketedMatches: 2 }),
+    null
+  );
+});
+
+test('splitTextIntoChapters recognizes isolated [9] and [10] chapter markers in pasted text', () => {
+  const manuscript = [
+    '[9]',
+    '',
+    'Carl pulled the battered gauntlet onto his fist and stepped into the corridor.',
+    'Wait [1] he thought as the door slammed behind them across the stone hall.',
+    '',
+    '[10]',
+    '',
+    'Princess Donut inspected her reflection in the polished shield with great dignity.',
+    'She declared that the dungeon needed better lighting immediately.',
+  ].join('\n');
+
+  const chapters = splitTextIntoChapters(manuscript);
+  assert.equal(chapters.length, 2);
+  assert.equal(chapters[0].title, 'Chapter 9');
+  assert.equal(chapters[1].title, 'Chapter 10');
+  assert.match(chapters[0].raw_text, /Wait \[1\] he thought/);
 });
 
