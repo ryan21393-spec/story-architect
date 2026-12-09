@@ -94,24 +94,38 @@ export async function parseUploadedFile(file, onProgress, options = {}) {
   const lower = file.name.toLowerCase();
   let parsed;
 
+  const loadParserModule = async (loader) => {
+    try {
+      return await loader();
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (/dynamically imported module|importing a module script|failed to fetch/i.test(msg)) {
+        throw new Error(
+          'A newer version of Story Architect was just deployed. Please refresh the page and try uploading again.'
+        );
+      }
+      throw err;
+    }
+  };
+
   if (lower.endsWith('.pdf')) {
-    const { parsePdfFile } = await import('./parsePdf.js');
+    const { parsePdfFile } = await loadParserModule(() => import('./parsePdf.js'));
     parsed = await parsePdfFile(file, onProgress, {
       singleChapterPerFile,
       allowFallbackSplit,
       chapterDetectionMode,
     });
   } else if (lower.endsWith('.docx')) {
-    const { parseDocxFile } = await import('./parseDocx.js');
+    const { parseDocxFile } = await loadParserModule(() => import('./parseDocx.js'));
     parsed = await parseDocxFile(file, onProgress, {
       singleChapterPerFile,
       allowFallbackSplit,
     });
   } else if (lower.endsWith('.epub')) {
-    const { parseEpubFile } = await import('./parseEpub.js');
+    const { parseEpubFile } = await loadParserModule(() => import('./parseEpub.js'));
     parsed = await parseEpubFile(file, onProgress);
   } else if (lower.endsWith('.mobi') || lower.endsWith('.azw3')) {
-    const { parseKindleFile } = await import('./parseMobi.js');
+    const { parseKindleFile } = await loadParserModule(() => import('./parseMobi.js'));
     parsed = await parseKindleFile(file, onProgress);
   } else if (lower.endsWith('.txt') || lower.endsWith('.md')) {
     if (typeof onProgress === 'function') onProgress('Reading text file…');

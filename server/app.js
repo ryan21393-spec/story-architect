@@ -61,8 +61,20 @@ export function createApp({
   // Serve built React frontend in production (or whenever client/dist is built)
   const indexHtmlPath = path.join(clientDistDir, 'index.html');
   if (fs.existsSync(indexHtmlPath)) {
-    app.use(express.static(clientDistDir));
+    app.use(
+      express.static(clientDistDir, {
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      })
+    );
+    app.get('/assets/*', (_req, res) => {
+      res.status(404).type('text/plain').send('Asset not found. Please refresh the page.');
+    });
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(indexHtmlPath);
     });
   } else {
