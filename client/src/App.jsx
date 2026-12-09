@@ -406,17 +406,40 @@ export default function App() {
     [handleGenerateImage]
   );
 
+  const scrollToPageTop = useCallback(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
+    document.querySelector('.main-content')?.scrollTo?.({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleSelectView = useCallback(
+    (view) => {
+      setActiveView(view);
+      scrollToPageTop();
+    },
+    [scrollToPageTop]
+  );
+
+  const handleSelectChapter = useCallback(
+    (chapterId) => {
+      setSelectedChapterId(chapterId);
+      scrollToPageTop();
+    },
+    [scrollToPageTop]
+  );
+
   const handleJumpToChapterNumber = (chapterNumber) => {
     const found = chapters.find((ch) => ch.chapter_number === chapterNumber);
     if (found) {
       setSelectedChapterId(found.id);
       setActiveView('chapter');
+      scrollToPageTop();
     }
   };
 
   const handleJumpToChapterId = (chapterId) => {
     setSelectedChapterId(chapterId);
     setActiveView('chapter');
+    scrollToPageTop();
   };
 
   const selectedChapter =
@@ -426,12 +449,12 @@ export default function App() {
     <div className="app-shell">
       <Sidebar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={handleSelectView}
         activeBook={activeBook}
         chapters={chapters}
         entities={entities}
         selectedChapterId={selectedChapter?.id || null}
-        onSelectChapter={setSelectedChapterId}
+        onSelectChapter={handleSelectChapter}
         onOpenAddChapter={() => setShowAddChapterModal(true)}
         onOpenManageChapters={() => setShowManageChaptersModal(true)}
         collapsed={sidebarCollapsed}
@@ -486,7 +509,7 @@ export default function App() {
               chapter={selectedChapter}
               entities={entities}
               plotGridCells={plotGridCells}
-              onSelectChapter={setSelectedChapterId}
+              onSelectChapter={handleSelectChapter}
               onOpenAddChapter={() => setShowAddChapterModal(true)}
               onRenameChapter={handleRenameChapter}
               onJumpToPlotGrid={() => setActiveView('plot-grid')}
