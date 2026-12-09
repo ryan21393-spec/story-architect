@@ -716,6 +716,19 @@ export function splitPdfPagesByBracketedNumberHeadings(
     return minBracketedMatches > 0 ? null : [];
   }
 
+  const isLikelySubtitleText = (text) => {
+    const trimmed = String(text || '').trim();
+    if (!trimmed || trimmed.length > 70) return false;
+    if (/^\[/.test(trimmed) || /[,;.!?]$/.test(trimmed)) return false;
+    if (/^[a-z"“'‘]/.test(trimmed)) return false;
+    if (/[\\/|*_~`]{2,}/.test(trimmed)) return false;
+    const nonSpace = trimmed.replace(/\s+/g, '');
+    if (!nonSpace) return false;
+    const letters = (nonSpace.match(/\p{L}/gu) || []).length;
+    const hasWord = /\p{L}{2,}/u.test(trimmed);
+    return hasWord && letters / nonSpace.length >= 0.5;
+  };
+
   const parseTopBracketMarker = (line, page, pageLeft, pageRight) => {
     const raw = String(line?.text || '').trim().replace(/\s+/g, ' ');
     if (!raw || raw.length > 50) return null;
@@ -731,8 +744,10 @@ export function splitPdfPagesByBracketedNumberHeadings(
 
     const numMatch = raw.match(/^\[\s*(\d{1,4})\s*\]$/);
     if (numMatch) {
+      const chapterNum = Number.parseInt(numMatch[1], 10);
       return {
-        title: `Chapter ${Number.parseInt(numMatch[1], 10)}`,
+        title: `Chapter ${chapterNum}`,
+        chapterNum,
         isBracketed: true,
       };
     }
@@ -744,6 +759,7 @@ export function splitPdfPagesByBracketedNumberHeadings(
       const word = bracketSpecialMatch[1];
       return {
         title: word.charAt(0).toUpperCase() + word.slice(1).toLowerCase(),
+        chapterNum: null,
         isBracketed: true,
       };
     }
@@ -751,6 +767,7 @@ export function splitPdfPagesByBracketedNumberHeadings(
     if (isSpecialSectionTitle(raw)) {
       return {
         title: raw,
+        chapterNum: null,
         isBracketed: false,
       };
     }
@@ -806,18 +823,26 @@ export function splitPdfPagesByBracketedNumberHeadings(
 
     if (marker) {
       if (marker.isBracketed) matchedBracketCount += 1;
+
+      // Avoid splitting a chapter into duplicates if [N] repeats on a continuation page
+      if (
+        currentSection &&
+        marker.chapterNum !== null &&
+        currentSection.chapterNum === marker.chapterNum
+      ) {
+        currentSection.bodyLines.push(...page.lines.slice(headingIdx + 1).map((l) => l.text));
+        continue;
+      }
+
       let headingTitle = marker.title;
       let bodyStartIdx = headingIdx + 1;
 
-      // Optional centered subtitle immediately below [9] (not prose or another bracket)
+      // Optional centered subtitle immediately below [9] (must be actual words, not ornaments like \\I1///)
       const subtitleLine = page.lines[bodyStartIdx];
       if (subtitleLine) {
         const subText = cleanHeadingTitle(subtitleLine.text);
         if (
-          subText &&
-          subText.length <= 70 &&
-          !/^\[/.test(subText) &&
-          !/[,;.!?]$/.test(subText) &&
+          isLikelySubtitleText(subText) &&
           (!Number.isFinite(page.lines[headingIdx]?.y) ||
             !Number.isFinite(subtitleLine.y) ||
             Math.abs(page.lines[headingIdx].y - subtitleLine.y) <= Math.max(36, bodyFontSize * 3.2)) &&
@@ -840,12 +865,14 @@ export function splitPdfPagesByBracketedNumberHeadings(
       } else if (countWords(preambleLines.join('\n')) >= 80) {
         sections.push({
           title: 'Opening / Prologue',
+          chapterNum: null,
           bodyLines: preambleLines,
         });
       }
 
       currentSection = {
         title: headingTitle,
+        chapterNum: marker.chapterNum,
         bodyLines: page.lines.slice(bodyStartIdx).map((l) => l.text),
       };
     } else if (currentSection) {

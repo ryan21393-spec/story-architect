@@ -408,3 +408,74 @@ test('splitTextIntoChapters recognizes isolated [9] and [10] chapter markers in 
   assert.match(chapters[0].raw_text, /Wait \[1\] he thought/);
 });
 
+test('splitPdfPagesByBracketedNumberHeadings ignores ornament subtitles like \\\\I1/// and avoids duplicate Chapter 16 splits', () => {
+  const pageWidth = 612;
+  const pageHeight = 792;
+  const proseLine = (text, y) => ({
+    text,
+    minX: 72,
+    maxX: 540,
+    y,
+    fontSize: 11,
+    isBold: false,
+    fontName: 'BodySerif',
+  });
+  const centeredLine = (text, y) => ({
+    text,
+    minX: 280,
+    maxX: 332,
+    y,
+    fontSize: 12,
+    isBold: false,
+    fontName: 'BodySerif',
+  });
+
+  const pages = [
+    {
+      pageNumber: 87,
+      pageWidth,
+      pageHeight,
+      lines: [
+        centeredLine('[15]', 700),
+        centeredLine('\\\\I1///', 680),
+        proseLine('Carl checked his inventory while the floor shuddered around them.', 640),
+      ],
+    },
+    {
+      pageNumber: 92,
+      pageWidth,
+      pageHeight,
+      lines: [
+        centeredLine('[16]', 700),
+        proseLine('Opening portion of Chapter 16 before the unexpected page break.', 650),
+      ],
+    },
+    {
+      pageNumber: 93,
+      pageWidth,
+      pageHeight,
+      lines: [
+        centeredLine('[16]', 700),
+        proseLine('Remainder of Chapter 16 continuing onto the next page.', 650),
+      ],
+    },
+    {
+      pageNumber: 98,
+      pageWidth,
+      pageHeight,
+      lines: [
+        centeredLine('[17]', 700),
+        proseLine('Chapter 17 begins cleanly right on schedule.', 650),
+      ],
+    },
+  ];
+
+  const chapters = splitPdfPagesByBracketedNumberHeadings(pages);
+  assert.deepEqual(
+    chapters.map((c) => c.title),
+    ['Chapter 15', 'Chapter 16', 'Chapter 17']
+  );
+  assert.match(chapters[1].raw_text, /Opening portion of Chapter 16/);
+  assert.match(chapters[1].raw_text, /Remainder of Chapter 16/);
+});
+
