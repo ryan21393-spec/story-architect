@@ -219,16 +219,20 @@ export async function parsePdfFile(file, onProgress, options = {}) {
     );
   }
 
+  const startChapterNumber = Math.max(1, Number(options.startChapterNumber) || 1);
+
   let chapters;
   if (options.singleChapterPerFile) {
     chapters = [{ id: `pdf-ch-${Date.now()}`, chapter_number: 1, title: '', raw_text: fullText }];
   } else if (options.chapterDetectionMode === 'centered-bold-top') {
     chapters = splitPdfPagesByCenteredBoldHeadings(structuredPages, {
       allowFallbackSplit: options.allowFallbackSplit !== false,
+      startChapterNumber,
     });
   } else if (options.chapterDetectionMode === 'centered-bracket-top') {
     chapters = splitPdfPagesByBracketedNumberHeadings(structuredPages, {
       allowFallbackSplit: options.allowFallbackSplit !== false,
+      startChapterNumber,
     });
   } else {
     const hasExplicitStandardWordHeadings =
@@ -237,6 +241,7 @@ export async function parsePdfFile(file, onProgress, options = {}) {
       ? splitPdfPagesByBracketedNumberHeadings(structuredPages, {
           allowFallbackSplit: false,
           minBracketedMatches: 2,
+          startChapterNumber,
         })
       : null;
 
@@ -245,6 +250,7 @@ export async function parsePdfFile(file, onProgress, options = {}) {
         ? autoBracketed
         : splitTextIntoChapters(fullText, {
             allowFallbackSplit: options.allowFallbackSplit !== false,
+            startChapterNumber,
           });
   }
 

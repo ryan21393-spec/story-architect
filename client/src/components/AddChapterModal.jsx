@@ -23,10 +23,13 @@ import {
 import {
   countWords,
   getChapterDisplayInfo,
+  getNextLogicalChapterNumber,
   getNextLogicalChapterTitle,
   isPrologueTitle,
   mergeChapters,
+  rebalanceGenericChapterTitles,
   renumberChapters,
+  renumberChapterTitlesFrom,
   splitChapterAtIndex,
   splitTextIntoChapters,
 } from '../utils/chapterSplitter.js';
@@ -38,6 +41,7 @@ export function AddChapterModal({
   onCancel,
   onAddChapters,
 }) {
+  const nextChapterNumber = getNextLogicalChapterNumber(existingChapters);
   const suggestedTitle = getNextLogicalChapterTitle(existingChapters);
 
   const [mode, setMode] = useState('paste'); // 'paste' | 'file'
@@ -69,17 +73,24 @@ export function AddChapterModal({
       const parsed = await parseMultipleUploadedFiles(
         files,
         (msg) => setParsingStatus(msg),
-        { chapterDetectionMode: activeMode }
+        {
+          chapterDetectionMode: activeMode,
+          startChapterNumber: nextChapterNumber,
+        }
       );
       const list = renumberChapters(
-        (parsed.chapters || []).map((ch, idx) => ({
-          id: ch.id,
-          title:
-            parsed.chapters.length === 1 && ch.title === 'Chapter 1'
-              ? suggestedTitle
-              : ch.title || `Chapter ${existingChapters.length + idx + 1}`,
-          raw_text: ch.raw_text,
-        }))
+        rebalanceGenericChapterTitles(
+          (parsed.chapters || []).map((ch, idx) => ({
+            id: ch.id,
+            title:
+              parsed.chapters.length === 1 &&
+              (ch.title === 'Chapter 1' || ch.title === suggestedTitle)
+                ? suggestedTitle
+                : ch.title || `Chapter ${nextChapterNumber + idx}`,
+            raw_text: ch.raw_text,
+          })),
+          nextChapterNumber
+        )
       );
       setReviewSource('file');
       setParsedList(list);
@@ -98,21 +109,30 @@ export function AddChapterModal({
       setError('Please paste chapter text first.');
       return;
     }
-    const detected = splitTextIntoChapters(rawText);
+    const detected = splitTextIntoChapters(rawText, {
+      startChapterNumber: nextChapterNumber,
+    });
     if (detected.length === 0) {
       setError('Could not detect any readable text.');
       return;
     }
     const list = renumberChapters(
-      detected.map((ch, idx) => {
-        if (detected.length === 1 && ch.title === 'Chapter 1' && title.trim()) {
-          return { ...ch, title: title.trim() };
-        }
-        return {
-          ...ch,
-          title: ch.title || `Chapter ${existingChapters.length + idx + 1}`,
-        };
-      })
+      rebalanceGenericChapterTitles(
+        detected.map((ch, idx) => {
+          if (
+            detected.length === 1 &&
+            (ch.title === 'Chapter 1' || ch.title === suggestedTitle) &&
+            title.trim()
+          ) {
+            return { ...ch, title: title.trim() };
+          }
+          return {
+            ...ch,
+            title: ch.title || `Chapter ${nextChapterNumber + idx}`,
+          };
+        }),
+        nextChapterNumber
+      )
     );
     setReviewSource('paste');
     setParsedList(list);
@@ -160,7 +180,7 @@ export function AddChapterModal({
       }
       return activeReviewList
         .map((c, idx) => ({
-          title: c.title.trim() || `Chapter ${existingChapters.length + idx + 1}`,
+          title: c.title.trim() || `Chapter ${nextChapterNumber + idx}`,
           raw_text: c.raw_text.trim(),
         }))
         .filter((c) => c.raw_text.length > 0);
@@ -174,7 +194,10 @@ export function AddChapterModal({
       throw new Error('Please paste the chapter text.');
     }
 
-    const detected = splitTextIntoChapters(rawText);
+    const detected = rebalanceGenericChapterTitles(
+      splitTextIntoChapters(rawText, { startChapterNumber: nextChapterNumber }),
+      nextChapterNumber
+    );
     // If user pasted multiple chapters at once, preserve all detected chapters
     if (detected.length > 1) {
       return detected.map((ch) => ({
@@ -188,6 +211,7 @@ export function AddChapterModal({
     const useDetectedHeading =
       detectedTitle &&
       detectedTitle !== 'Chapter 1' &&
+      detectedTitle !== suggestedTitle &&
       title.trim() === suggestedTitle;
 
     return [
@@ -252,19 +276,36 @@ export function AddChapterModal({
           {parsedList.length === 1 ? '' : 's'} &middot;{' '}
           <strong>{reviewTotalWords.toLocaleString()}</strong> total words
         </span>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          disabled={busy}
-          onClick={() => {
-            setParsedList(null);
-            setExpandedId(null);
-            setSplitHint('');
-            if (reviewSource === 'file') setLastFiles([]);
-          }}
-        >
-          {reviewSource === 'file' ? 'Choose Different Files' : 'Back to Paste Text'}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {parsedList.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busy}
+              onClick={() =>
+                setParsedList((prev) =>
+                  prev ? renumberChapterTitlesFrom(prev, nextChapterNumber) : prev
+                )
+              }
+              title={`Renumber section titles sequentially starting from Chapter ${nextChapterNumber}`}
+            >
+              Renumber from Ch. {nextChapterNumber}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={busy}
+            onClick={() => {
+              setParsedList(null);
+              setExpandedId(null);
+              setSplitHint('');
+              if (reviewSource === 'file') setLastFiles([]);
+            }}
+          >
+            {reviewSource === 'file' ? 'Choose Different Files' : 'Back to Paste Text'}
+          </button>
+        </div>
       </div>
 
       {parsedList.map((ch, idx) => {

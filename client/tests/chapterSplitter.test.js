@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   getChapterDisplayInfo,
+  getNextLogicalChapterNumber,
   getNextLogicalChapterTitle,
   mergeChapters,
+  rebalanceGenericChapterTitles,
+  renumberChapterTitlesFrom,
   splitChapterAtIndex,
   splitPdfPagesByBracketedNumberHeadings,
   splitPdfPagesByCenteredBoldHeadings,
@@ -477,5 +480,66 @@ test('splitPdfPagesByBracketedNumberHeadings ignores ornament subtitles like \\\
   );
   assert.match(chapters[1].raw_text, /Opening portion of Chapter 16/);
   assert.match(chapters[1].raw_text, /Remainder of Chapter 16/);
+});
+
+test('splitTextIntoChapters, rebalanceGenericChapterTitles, and renumberChapterTitlesFrom continue numbering from startChapterNumber (e.g. Chapter 31)', () => {
+  const longProse = Array.from(
+    { length: 40 },
+    (_, i) =>
+      `Paragraph ${i + 1}: ` +
+      'The armies marched across the river plain under crimson banners toward the fortress. '.repeat(
+        10
+      )
+  ).join('\n\n');
+
+  const fallbackChapters = splitTextIntoChapters(longProse, { startChapterNumber: 31 });
+  assert.ok(fallbackChapters.length >= 2);
+  assert.equal(fallbackChapters[0].title, 'Chapter 31');
+  assert.equal(fallbackChapters[1].title, 'Chapter 32');
+
+  const rebalanced = rebalanceGenericChapterTitles(
+    [
+      { title: 'Chapter 1', raw_text: 'a' },
+      { title: 'Chapter 2', raw_text: 'b' },
+      { title: 'Chapter 3', raw_text: 'c' },
+    ],
+    31
+  );
+  assert.deepEqual(
+    rebalanced.map((c) => c.title),
+    ['Chapter 31', 'Chapter 32', 'Chapter 33']
+  );
+
+  // Explicit subtitles or already-offset chapters should NOT be overwritten by rebalanceGenericChapterTitles
+  const explicit = [
+    { title: 'Chapter 1: Red Cliffs', raw_text: 'a' },
+    { title: 'Chapter 2: The Fire Ships', raw_text: 'b' },
+  ];
+  assert.deepEqual(
+    rebalanceGenericChapterTitles(explicit, 31).map((c) => c.title),
+    ['Chapter 1: Red Cliffs', 'Chapter 2: The Fire Ships']
+  );
+
+  // Explicit user renumbering preserves subtitles and skips Prologue
+  const manual = renumberChapterTitlesFrom(
+    [
+      { title: 'Prologue', raw_text: 'p' },
+      { title: 'Chapter 1: Red Cliffs', raw_text: 'a' },
+      { title: 'Chapter 2', raw_text: 'b' },
+    ],
+    31
+  );
+  assert.deepEqual(
+    manual.map((c) => c.title),
+    ['Prologue', 'Chapter 31: Red Cliffs', 'Chapter 32']
+  );
+
+  assert.equal(
+    getNextLogicalChapterNumber([
+      { title: 'Prologue' },
+      ...Array.from({ length: 30 }, (_, i) => ({ title: `Chapter ${i + 1}` })),
+    ]),
+    31
+  );
 });
 

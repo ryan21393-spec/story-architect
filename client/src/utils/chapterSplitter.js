@@ -105,9 +105,13 @@ export function getChapterDisplayInfo(chapter, allChapters = []) {
   };
 }
 
-export function getNextLogicalChapterTitle(existingChapters = []) {
+export function getNextLogicalChapterNumber(existingChapters = []) {
   const numberedCount = existingChapters.filter((c) => !isSpecialSectionTitle(c.title)).length;
-  return `Chapter ${numberedCount + 1}`;
+  return numberedCount + 1;
+}
+
+export function getNextLogicalChapterTitle(existingChapters = []) {
+  return `Chapter ${getNextLogicalChapterNumber(existingChapters)}`;
 }
 
 export function countWords(text) {
@@ -159,11 +163,12 @@ function cleanHeadingTitle(line) {
   return cleaned;
 }
 
-function splitLongTextFallback(text, targetWords = 3000) {
+function splitLongTextFallback(text, targetWords = 3000, startChapterNumber = 1) {
+  const baseNum = Math.max(1, Number(startChapterNumber) || 1);
   const paragraphs = text.split(/\n{2,}/).filter((p) => p.trim().length > 0);
   const totalWords = countWords(text);
   if (totalWords <= targetWords * 1.4 || paragraphs.length <= 2) {
-    return [{ title: 'Chapter 1', raw_text: text }];
+    return [{ title: `Chapter ${baseNum}`, raw_text: text }];
   }
 
   const sections = [];
@@ -174,7 +179,7 @@ function splitLongTextFallback(text, targetWords = 3000) {
     const w = countWords(para);
     if (bucketWords > 0 && bucketWords + w > targetWords) {
       sections.push({
-        title: `Chapter ${sections.length + 1}`,
+        title: `Chapter ${baseNum + sections.length}`,
         raw_text: bucket.join('\n\n').trim(),
       });
       bucket = [para];
@@ -187,7 +192,7 @@ function splitLongTextFallback(text, targetWords = 3000) {
 
   if (bucket.length > 0) {
     sections.push({
-      title: `Chapter ${sections.length + 1}`,
+      title: `Chapter ${baseNum + sections.length}`,
       raw_text: bucket.join('\n\n').trim(),
     });
   }
@@ -200,10 +205,14 @@ function splitLongTextFallback(text, targetWords = 3000) {
  * Falls back gracefully to a single chapter or balanced sections when no headings exist.
  *
  * @param {string} rawText
- * @param {{ allowFallbackSplit?: boolean }} [options]
+ * @param {{ allowFallbackSplit?: boolean, startChapterNumber?: number }} [options]
  * @returns {Array<{ id: string, chapter_number: number, title: string, raw_text: string }>}
  */
-export function splitTextIntoChapters(rawText, { allowFallbackSplit = true } = {}) {
+export function splitTextIntoChapters(
+  rawText,
+  { allowFallbackSplit = true, startChapterNumber = 1 } = {}
+) {
+  const baseNum = Math.max(1, Number(startChapterNumber) || 1);
   const normalized = normalizeTextLineEndings(rawText);
   if (!normalized) return [];
 
@@ -240,8 +249,8 @@ export function splitTextIntoChapters(rawText, { allowFallbackSplit = true } = {
   if (filteredHeadings.length === 0) {
     return renumberChapters(
       allowFallbackSplit
-        ? splitLongTextFallback(normalized)
-        : [{ title: 'Chapter 1', raw_text: normalized }]
+        ? splitLongTextFallback(normalized, 3000, baseNum)
+        : [{ title: `Chapter ${baseNum}`, raw_text: normalized }]
     );
   }
 
@@ -289,10 +298,70 @@ export function splitTextIntoChapters(rawText, { allowFallbackSplit = true } = {
   }
 
   if (rawChapters.length === 0) {
-    return renumberChapters([{ title: 'Chapter 1', raw_text: normalized }]);
+    return renumberChapters([{ title: `Chapter ${baseNum}`, raw_text: normalized }]);
   }
 
   return renumberChapters(rawChapters);
+}
+
+/**
+ * Offsets generic sequential placeholder titles ("Chapter 1", "Chapter 2", ...)
+ * when appending chapters to an existing book starting at `startChapterNumber`.
+ */
+export function rebalanceGenericChapterTitles(chapters = [], startChapterNumber = 1) {
+  const baseNum = Math.max(1, Number(startChapterNumber) || 1);
+  if (baseNum <= 1 || !Array.isArray(chapters) || chapters.length === 0) {
+    return chapters;
+  }
+
+  const allGenericFromOne = chapters.every((ch, idx) => {
+    const match = String(ch?.title || '').trim().match(/^chapter\s+0*(\d+)$/i);
+    return Boolean(match) && Number.parseInt(match[1], 10) === idx + 1;
+  });
+
+  if (!allGenericFromOne) {
+    return chapters;
+  }
+
+  return chapters.map((ch, idx) => ({
+    ...ch,
+    title: `Chapter ${baseNum + idx}`,
+  }));
+}
+
+/**
+ * Explicitly renumbers non-special chapter titles sequentially starting from
+ * `startChapterNumber`, preserving any existing subtitle after `:`.
+ */
+export function renumberChapterTitlesFrom(chapters = [], startChapterNumber = 1) {
+  const baseNum = Math.max(1, Number(startChapterNumber) || 1);
+  let offset = 0;
+
+  return (chapters || []).map((ch) => {
+    const rawTitle = String(ch?.title || '').trim();
+    if (isSpecialSectionTitle(rawTitle)) {
+      return ch;
+    }
+
+    const nextNum = baseNum + offset;
+    offset += 1;
+
+    const prefixed = rawTitle.match(
+      /^(?:chapter|ch\.?)\s+(?:\d+|[IVXLCDM]{1,8})(?:\s*[:\-–—.]\s*(.+))?$/i
+    );
+    if (prefixed) {
+      const subtitle = prefixed[1] ? prefixed[1].trim() : '';
+      return {
+        ...ch,
+        title: subtitle ? `Chapter ${nextNum}: ${subtitle}` : `Chapter ${nextNum}`,
+      };
+    }
+
+    return {
+      ...ch,
+      title: `Chapter ${nextNum}`,
+    };
+  });
 }
 
 export function renumberChapters(chapters) {
@@ -557,9 +626,12 @@ function isLineHorizontallyCentered(line, page, pageLeft, pageRight, defaultLeft
  *     fontName?: string,
  *   }>
  * }>} pages
- * @param {{ allowFallbackSplit?: boolean }} [options]
+ * @param {{ allowFallbackSplit?: boolean, startChapterNumber?: number }} [options]
  */
-export function splitPdfPagesByCenteredBoldHeadings(pages = [], { allowFallbackSplit = true } = {}) {
+export function splitPdfPagesByCenteredBoldHeadings(
+  pages = [],
+  { allowFallbackSplit = true, startChapterNumber = 1 } = {}
+) {
   const {
     cleanedPages,
     bodyFontSize,
@@ -681,7 +753,7 @@ export function splitPdfPagesByCenteredBoldHeadings(pages = [], { allowFallbackS
     const fallbackText = normalizeTextLineEndings(
       cleanedPages.map((p) => p.lines.map((l) => l.text).join('\n')).join('\n\n')
     );
-    return splitTextIntoChapters(fallbackText, { allowFallbackSplit });
+    return splitTextIntoChapters(fallbackText, { allowFallbackSplit, startChapterNumber });
   }
 
   return renumberChapters(nonEmptyChapters);
@@ -705,11 +777,11 @@ export function splitPdfPagesByCenteredBoldHeadings(pages = [], { allowFallbackS
  *     isItalic?: boolean,
  *   }>
  * }>} pages
- * @param {{ allowFallbackSplit?: boolean, minBracketedMatches?: number }} [options]
+ * @param {{ allowFallbackSplit?: boolean, minBracketedMatches?: number, startChapterNumber?: number }} [options]
  */
 export function splitPdfPagesByBracketedNumberHeadings(
   pages = [],
-  { allowFallbackSplit = true, minBracketedMatches = 0 } = {}
+  { allowFallbackSplit = true, minBracketedMatches = 0, startChapterNumber = 1 } = {}
 ) {
   const { cleanedPages, bodyFontSize, defaultLeft, defaultRight } = stripAndMeasurePdfPages(pages);
   if (cleanedPages.length === 0) {
@@ -902,7 +974,7 @@ export function splitPdfPagesByBracketedNumberHeadings(
     const fallbackText = normalizeTextLineEndings(
       cleanedPages.map((p) => p.lines.map((l) => l.text).join('\n')).join('\n\n')
     );
-    return splitTextIntoChapters(fallbackText, { allowFallbackSplit });
+    return splitTextIntoChapters(fallbackText, { allowFallbackSplit, startChapterNumber });
   }
 
   return renumberChapters(nonEmptyChapters);

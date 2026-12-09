@@ -65,6 +65,8 @@ export async function parseDocxFile(file, onProgress, options = {}) {
     }
   }
 
+  const startChapterNumber = Math.max(1, Number(options.startChapterNumber) || 1);
+
   // Fallback to clean text + regex chapter boundary detection
   const plainText = htmlToCleanText(html);
   return {
@@ -72,6 +74,7 @@ export async function parseDocxFile(file, onProgress, options = {}) {
     author: '',
     chapters: splitTextIntoChapters(plainText, {
       allowFallbackSplit: options.allowFallbackSplit !== false,
+      startChapterNumber,
     }),
   };
 }
