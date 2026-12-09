@@ -1,13 +1,17 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  Check,
   Compass,
   Library,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 
 export function BookshelfView({
@@ -18,9 +22,50 @@ export function BookshelfView({
   onOpenBook,
   onStartUpload,
   onRefresh,
+  onRenameBook,
   onDeleteBook,
 }) {
+  const [editingBookId, setEditingBookId] = useState(null);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [savingBookId, setSavingBookId] = useState(null);
+  const [renameError, setRenameError] = useState('');
+
   const missingEnv = health?.missingEnvVars || [];
+
+  const startEditingBook = (book) => {
+    setEditingBookId(book.id);
+    setTitleDraft(book.title || '');
+    setRenameError('');
+  };
+
+  const cancelEditingBook = () => {
+    setEditingBookId(null);
+    setTitleDraft('');
+    setRenameError('');
+  };
+
+  const handleSaveBookTitle = async (book) => {
+    if (!onRenameBook || savingBookId) return;
+    const clean = titleDraft.trim();
+    if (!clean) {
+      setRenameError('Book title cannot be empty.');
+      return;
+    }
+    if (clean === book.title) {
+      cancelEditingBook();
+      return;
+    }
+    setSavingBookId(book.id);
+    setRenameError('');
+    try {
+      await onRenameBook(book.id, clean);
+      cancelEditingBook();
+    } catch (err) {
+      setRenameError(err.message || 'Could not rename book.');
+    } finally {
+      setSavingBookId(null);
+    }
+  };
 
   return (
     <section>
@@ -104,6 +149,8 @@ export function BookshelfView({
             const total = book.stats?.totalChapters || 0;
             const completed = book.stats?.completedChapters || 0;
             const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+            const isEditing = editingBookId === book.id;
+            const isSaving = savingBookId === book.id;
 
             return (
               <article key={book.id} className="book-card">
@@ -117,9 +164,80 @@ export function BookshelfView({
 
                 <div className="book-card-body">
                   <div>
-                    <h2 className="book-card-title" onClick={() => onOpenBook(book.id)}>
-                      {book.title}
-                    </h2>
+                    {isEditing ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleSaveBookTitle(book);
+                        }}
+                        style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <input
+                            type="text"
+                            className="text-input"
+                            style={{ padding: '6px 10px', fontSize: '0.98rem' }}
+                            value={titleDraft}
+                            onChange={(e) => setTitleDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') cancelEditingBook();
+                            }}
+                            autoFocus
+                            disabled={isSaving}
+                            aria-label="Edit book title"
+                          />
+                          <button
+                            type="submit"
+                            className="btn btn-primary btn-sm"
+                            disabled={isSaving || !titleDraft.trim()}
+                            title="Save title"
+                            aria-label="Save book title"
+                          >
+                            {isSaving ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={isSaving}
+                            onClick={cancelEditingBook}
+                            title="Cancel"
+                            aria-label="Cancel renaming book"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                        {renameError && (
+                          <div style={{ fontSize: '0.78rem', color: 'var(--accent-danger)' }}>
+                            {renameError}
+                          </div>
+                        )}
+                      </form>
+                    ) : (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                        }}
+                      >
+                        <h2 className="book-card-title" onClick={() => onOpenBook(book.id)}>
+                          {book.title}
+                        </h2>
+                        {onRenameBook && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ padding: 4, flexShrink: 0 }}
+                            onClick={() => startEditingBook(book)}
+                            title="Edit book title"
+                            aria-label={`Edit title for ${book.title}`}
+                          >
+                            <Pencil size={14} />
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <div className="book-card-author">
                       {book.author || 'Unknown Author'}
                     </div>

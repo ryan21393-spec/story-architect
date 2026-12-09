@@ -760,5 +760,50 @@ test('POST /api/analyze-chapter handles >1,000 existing entities without hitting
   });
 });
 
+test('PATCH /api/books/:bookId updates book title cleanly and rejects blank titles', async () => {
+  const mockSupabase = createMockSupabaseService();
+  const mockGemini = createMockGeminiService();
+  const app = createApp({
+    config: {
+      nodeEnv: 'test',
+      supabaseSchema: 'story_architect',
+      supabaseBucketName: 'story-assets',
+      missingEnvVars: [],
+    },
+    supabaseService: mockSupabase,
+    geminiService: mockGemini,
+  });
+
+  await withServer(app, async (baseUrl) => {
+    const createRes = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'tuckeverlasting',
+        chapters: [{ title: 'Prologue', raw_text: 'The first week of August hangs at the very top of the summer.' }],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+
+    const emptyRes = await fetch(`${baseUrl}/api/books/${created.book.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '   ' }),
+    });
+    assert.equal(emptyRes.status, 400);
+
+    const renameRes = await fetch(`${baseUrl}/api/books/${created.book.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Tuck Everlasting' }),
+    });
+    assert.equal(renameRes.status, 200);
+    const renamed = await renameRes.json();
+    assert.equal(renamed.book.title, 'Tuck Everlasting');
+  });
+});
+
+
 
 

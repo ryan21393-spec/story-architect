@@ -1,11 +1,15 @@
+import { useEffect, useState } from 'react';
 import {
   BookMarked,
   BookOpen,
+  Check,
   Compass,
   Grid3X3,
   Library,
+  Loader2,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   SlidersHorizontal,
   Users,
@@ -18,6 +22,7 @@ export function Sidebar({
   activeView,
   onSelectView,
   activeBook,
+  onRenameBook,
   chapters,
   entities,
   selectedChapterId,
@@ -29,6 +34,42 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }) {
+  const [editingBookTitle, setEditingBookTitle] = useState(false);
+  const [bookTitleDraft, setBookTitleDraft] = useState('');
+  const [savingBookTitle, setSavingBookTitle] = useState(false);
+  const [renameError, setRenameError] = useState('');
+
+  useEffect(() => {
+    setEditingBookTitle(false);
+    setBookTitleDraft(activeBook?.title || '');
+    setRenameError('');
+  }, [activeBook?.id, activeBook?.title]);
+
+  const handleSaveBookTitle = async (e) => {
+    e?.preventDefault?.();
+    if (!activeBook?.id || !onRenameBook || savingBookTitle) return;
+    const clean = bookTitleDraft.trim();
+    if (!clean) {
+      setRenameError('Title cannot be empty.');
+      return;
+    }
+    if (clean === activeBook.title) {
+      setEditingBookTitle(false);
+      setRenameError('');
+      return;
+    }
+    setSavingBookTitle(true);
+    setRenameError('');
+    try {
+      await onRenameBook(activeBook.id, clean);
+      setEditingBookTitle(false);
+    } catch (err) {
+      setRenameError(err.message || 'Could not rename book.');
+    } finally {
+      setSavingBookTitle(false);
+    }
+  };
+
   const isDccBook = isDungeonCrawlerCarlBook(activeBook);
   const characterCount = entities.filter((e) => e.entity_type === 'character').length;
   const worldCount = entities.filter(
@@ -126,7 +167,85 @@ export function Sidebar({
             <>
               {!collapsed && (
                 <div className="sidebar-active-book">
-                  <div className="sidebar-active-book-title">{activeBook.title}</div>
+                  {editingBookTitle ? (
+                    <form onSubmit={handleSaveBookTitle} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <input
+                          type="text"
+                          className="text-input"
+                          style={{ padding: '5px 8px', fontSize: '0.88rem' }}
+                          value={bookTitleDraft}
+                          onChange={(e) => setBookTitleDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setEditingBookTitle(false);
+                              setBookTitleDraft(activeBook.title || '');
+                              setRenameError('');
+                            }
+                          }}
+                          autoFocus
+                          disabled={savingBookTitle}
+                          aria-label="Edit active book title"
+                        />
+                        <button
+                          type="submit"
+                          className="icon-btn"
+                          disabled={savingBookTitle || !bookTitleDraft.trim()}
+                          title="Save title"
+                          aria-label="Save book title"
+                        >
+                          {savingBookTitle ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={savingBookTitle}
+                          onClick={() => {
+                            setEditingBookTitle(false);
+                            setBookTitleDraft(activeBook.title || '');
+                            setRenameError('');
+                          }}
+                          title="Cancel"
+                          aria-label="Cancel renaming book"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                      {renameError && (
+                        <div style={{ fontSize: '0.75rem', color: 'var(--accent-danger)' }}>
+                          {renameError}
+                        </div>
+                      )}
+                    </form>
+                  ) : (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                      }}
+                    >
+                      <div className="sidebar-active-book-title">{activeBook.title}</div>
+                      {onRenameBook && (
+                        <button
+                          type="button"
+                          id="sidebar-rename-book-btn"
+                          className="icon-btn"
+                          style={{ padding: 3, flexShrink: 0 }}
+                          onClick={() => {
+                            setBookTitleDraft(activeBook.title || '');
+                            setRenameError('');
+                            setEditingBookTitle(true);
+                          }}
+                          title="Rename book"
+                          aria-label="Rename book"
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {activeBook.author && (
                     <div className="sidebar-active-book-author">{activeBook.author}</div>
                   )}

@@ -282,6 +282,23 @@ export default function App() {
     [activeBook?.id, loadBookshelf, runSequentialQueue]
   );
 
+  const handleRenameBook = useCallback(async (bookId, nextTitle) => {
+    const clean = String(nextTitle || '').trim();
+    if (!bookId || !clean) {
+      throw new Error('Book title cannot be empty.');
+    }
+    const res = await api.updateBook(bookId, { title: clean });
+    if (res.book) {
+      setBooks((prev) =>
+        prev.map((b) => (b.id === res.book.id ? { ...b, title: res.book.title } : b))
+      );
+      setActiveBook((prev) =>
+        prev && prev.id === res.book.id ? { ...prev, title: res.book.title } : prev
+      );
+    }
+    return res.book;
+  }, []);
+
   const handleRenameChapter = useCallback(
     async (chapterId, nextTitle) => {
       if (!activeBook?.id || !chapterId) return;
@@ -451,6 +468,7 @@ export default function App() {
         activeView={activeView}
         onSelectView={handleSelectView}
         activeBook={activeBook}
+        onRenameBook={handleRenameBook}
         chapters={chapters}
         entities={entities}
         selectedChapterId={selectedChapter?.id || null}
@@ -580,6 +598,7 @@ export default function App() {
               onOpenBook={openBook}
               onStartUpload={() => setActiveView('upload')}
               onRefresh={loadBookshelf}
+              onRenameBook={handleRenameBook}
               onDeleteBook={handleDeleteBook}
             />
           )}
