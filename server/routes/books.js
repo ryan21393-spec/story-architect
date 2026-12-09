@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { formatSupabaseError } from '../services/supabase.js';
+import { fetchAllRows, formatSupabaseError } from '../services/supabase.js';
 import { DEFAULT_ROLLING_STATE, sanitizeRollingState } from '../services/rollingState.js';
 
 export function createBooksRouter({ supabaseService }) {
@@ -29,14 +29,20 @@ export function createBooksRouter({ supabaseService }) {
 
       const [{ data: chapters, error: chapErr }, { data: entities, error: entErr }] =
         await Promise.all([
-          db
-            .from('chapters')
-            .select('id, book_id, chapter_number, status')
-            .in('book_id', bookIds),
-          db
-            .from('entities')
-            .select('id, book_id, entity_type, image_url')
-            .in('book_id', bookIds),
+          fetchAllRows(() =>
+            db
+              .from('chapters')
+              .select('id, book_id, chapter_number, status')
+              .in('book_id', bookIds)
+              .order('id', { ascending: true })
+          ),
+          fetchAllRows(() =>
+            db
+              .from('entities')
+              .select('id, book_id, entity_type, image_url')
+              .in('book_id', bookIds)
+              .order('id', { ascending: true })
+          ),
         ]);
 
       if (chapErr) {
@@ -206,21 +212,30 @@ export function createBooksRouter({ supabaseService }) {
         { data: entities, error: entErr },
         { data: plotGridCells, error: gridErr },
       ] = await Promise.all([
-        db
-          .from('chapters')
-          .select('*')
-          .eq('book_id', bookId)
-          .order('chapter_number', { ascending: true }),
-        db
-          .from('entities')
-          .select('*')
-          .eq('book_id', bookId)
-          .order('first_chapter_number', { ascending: true }),
-        db
-          .from('plot_grid_cells')
-          .select('*')
-          .eq('book_id', bookId)
-          .order('chapter_number', { ascending: true }),
+        fetchAllRows(() =>
+          db
+            .from('chapters')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('chapter_number', { ascending: true })
+            .order('id', { ascending: true })
+        ),
+        fetchAllRows(() =>
+          db
+            .from('entities')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('first_chapter_number', { ascending: true })
+            .order('id', { ascending: true })
+        ),
+        fetchAllRows(() =>
+          db
+            .from('plot_grid_cells')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('chapter_number', { ascending: true })
+            .order('id', { ascending: true })
+        ),
       ]);
 
       if (chapErr || entErr || gridErr) {

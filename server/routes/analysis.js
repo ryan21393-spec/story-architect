@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { formatSupabaseError } from '../services/supabase.js';
+import { fetchAllRows, formatSupabaseError } from '../services/supabase.js';
 import {
   buildRollingStateFromChapters,
   normalizeKey,
@@ -42,11 +42,14 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
       }
 
       // 2. Fetch target chapter and all book chapters to build a strict point-in-time rolling state
-      const { data: allBookChapters, error: allChapErr } = await db
-        .from('chapters')
-        .select('*')
-        .eq('book_id', bookId)
-        .order('chapter_number', { ascending: true });
+      const { data: allBookChapters, error: allChapErr } = await fetchAllRows(() =>
+        db
+          .from('chapters')
+          .select('*')
+          .eq('book_id', bookId)
+          .order('chapter_number', { ascending: true })
+          .order('id', { ascending: true })
+      );
 
       if (allChapErr) {
         throw new Error(formatSupabaseError(allChapErr, supabaseService.schema));
@@ -69,11 +72,14 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
         .update({ status: 'analyzing' })
         .eq('id', chapter.id);
 
-      // 3. Load existing book entities for canonical reconciliation & portrait preservation
-      const { data: existingEntities, error: entErr } = await db
-        .from('entities')
-        .select('*')
-        .eq('book_id', bookId);
+      // 3. Load ALL existing book entities (across PostgREST 1,000-row pages) for canonical reconciliation & portrait preservation
+      const { data: existingEntities, error: entErr } = await fetchAllRows(() =>
+        db
+          .from('entities')
+          .select('*')
+          .eq('book_id', bookId)
+          .order('id', { ascending: true })
+      );
 
       if (entErr) {
         throw new Error(formatSupabaseError(entErr, supabaseService.schema));
@@ -122,48 +128,100 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
 
       // 6. Persist entities (preserving existing portraits & is_custom_image)
       const existingByKey = new Map();
-      for (const ent of existingEntities || []) {
+      const registerExistingEntity = (ent) => {
+        if (!ent) return;
         existingByKey.set(`${ent.entity_type}::${normalizeKey(ent.name)}`, ent);
+        const exactLower = String(ent.name || '').trim().toLowerCase();
+        if (exactLower) {
+          existingByKey.set(`${ent.entity_type}::${exactLower}`, ent);
+        }
+      };
+      for (const ent of existingEntities || []) {
+        registerExistingEntity(ent);
       }
+
+      const updateExistingEntityRow = async (existingRow, item) => {
+        const nextMetadata = {
+          ...(item.metadata_json && typeof item.metadata_json === 'object'
+            ? item.metadata_json
+            : {}),
+          ...(existingRow.metadata_json?.imageLocked ? { imageLocked: true } : {}),
+        };
+        const { data: updatedRow, error: updateEntErr } = await db
+          .from('entities')
+          .update({
+            first_chapter_number: Math.min(
+              Number(existingRow.first_chapter_number) || item.first_chapter_number,
+              item.first_chapter_number
+            ),
+            metadata_json: nextMetadata,
+            visual_prompt: item.visual_prompt || existingRow.visual_prompt,
+          })
+          .eq('id', existingRow.id)
+          .select('*')
+          .single();
+
+        if (updateEntErr) {
+          throw new Error(formatSupabaseError(updateEntErr, supabaseService.schema));
+        }
+        registerExistingEntity(updatedRow || { ...existingRow, metadata_json: nextMetadata });
+      };
 
       for (const item of entityUpserts) {
         const lookupKey = `${item.entity_type}::${normalizeKey(item.name)}`;
-        const existing = existingByKey.get(lookupKey);
+        const exactKey = `${item.entity_type}::${String(item.name || '').trim().toLowerCase()}`;
+        const existing = existingByKey.get(lookupKey) || existingByKey.get(exactKey);
 
         if (existing) {
-          const nextMetadata = {
-            ...(item.metadata_json && typeof item.metadata_json === 'object'
-              ? item.metadata_json
-              : {}),
-            ...(existing.metadata_json?.imageLocked ? { imageLocked: true } : {}),
-          };
-          const { error: updateEntErr } = await db
-            .from('entities')
-            .update({
-              first_chapter_number: item.first_chapter_number,
-              metadata_json: nextMetadata,
-              visual_prompt: item.visual_prompt || existing.visual_prompt,
-            })
-            .eq('id', existing.id);
-
-          if (updateEntErr) {
-            throw new Error(formatSupabaseError(updateEntErr, supabaseService.schema));
-          }
+          await updateExistingEntityRow(existing, item);
         } else {
-          const { error: insertEntErr } = await db.from('entities').insert({
-            book_id: bookId,
-            first_chapter_number: item.first_chapter_number,
-            entity_type: item.entity_type,
-            name: item.name,
-            metadata_json: item.metadata_json,
-            visual_prompt: item.visual_prompt,
-            image_url: null,
-            is_custom_image: false,
-          });
+          const { data: insertedRow, error: insertEntErr } = await db
+            .from('entities')
+            .insert({
+              book_id: bookId,
+              first_chapter_number: item.first_chapter_number,
+              entity_type: item.entity_type,
+              name: item.name,
+              metadata_json: item.metadata_json,
+              visual_prompt: item.visual_prompt,
+              image_url: null,
+              is_custom_image: false,
+            })
+            .select('*')
+            .single();
 
           if (insertEntErr) {
+            const isDuplicateErr =
+              insertEntErr.code === '23505' ||
+              /duplicate key value violates unique constraint/i.test(insertEntErr.message || '');
+            if (isDuplicateErr) {
+              const { data: candidates } = await db
+                .from('entities')
+                .select('*')
+                .eq('book_id', bookId)
+                .eq('entity_type', item.entity_type)
+                .ilike('name', item.name);
+              const matched = (candidates || []).find(
+                (row) => normalizeKey(row.name) === normalizeKey(item.name)
+              ) || candidates?.[0];
+              if (matched) {
+                await updateExistingEntityRow(matched, item);
+                continue;
+              }
+            }
             throw new Error(formatSupabaseError(insertEntErr, supabaseService.schema));
           }
+
+          registerExistingEntity(
+            insertedRow || {
+              book_id: bookId,
+              first_chapter_number: item.first_chapter_number,
+              entity_type: item.entity_type,
+              name: item.name,
+              metadata_json: item.metadata_json,
+              visual_prompt: item.visual_prompt,
+            }
+          );
         }
       }
 
@@ -231,16 +289,22 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
 
       // 9. Return fresh entities & plot grid cells for immediate UI sync
       const [{ data: allEntities }, { data: allPlotCells }] = await Promise.all([
-        db
-          .from('entities')
-          .select('*')
-          .eq('book_id', bookId)
-          .order('first_chapter_number', { ascending: true }),
-        db
-          .from('plot_grid_cells')
-          .select('*')
-          .eq('book_id', bookId)
-          .order('chapter_number', { ascending: true }),
+        fetchAllRows(() =>
+          db
+            .from('entities')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('first_chapter_number', { ascending: true })
+            .order('id', { ascending: true })
+        ),
+        fetchAllRows(() =>
+          db
+            .from('plot_grid_cells')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('chapter_number', { ascending: true })
+            .order('id', { ascending: true })
+        ),
       ]);
 
       res.json({
@@ -292,11 +356,14 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
         });
       }
 
-      const { data: bookChapters, error: chapErr } = await db
-        .from('chapters')
-        .select('*')
-        .eq('book_id', bookId)
-        .order('chapter_number', { ascending: true });
+      const { data: bookChapters, error: chapErr } = await fetchAllRows(() =>
+        db
+          .from('chapters')
+          .select('*')
+          .eq('book_id', bookId)
+          .order('chapter_number', { ascending: true })
+          .order('id', { ascending: true })
+      );
 
       if (chapErr) {
         throw new Error(formatSupabaseError(chapErr, supabaseService.schema));
@@ -314,11 +381,14 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
         return res.status(400).json({ error: 'Chapter has no text available to scan.' });
       }
 
-      const { data: existingCells, error: cellErr } = await db
-        .from('plot_grid_cells')
-        .select('*')
-        .eq('book_id', bookId)
-        .order('chapter_number', { ascending: true });
+      const { data: existingCells, error: cellErr } = await fetchAllRows(() =>
+        db
+          .from('plot_grid_cells')
+          .select('*')
+          .eq('book_id', bookId)
+          .order('chapter_number', { ascending: true })
+          .order('id', { ascending: true })
+      );
 
       if (cellErr) {
         throw new Error(formatSupabaseError(cellErr, supabaseService.schema));
@@ -450,11 +520,14 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
         throw new Error(formatSupabaseError(bookSaveErr, supabaseService.schema));
       }
 
-      const { data: allPlotCells, error: reloadErr } = await db
-        .from('plot_grid_cells')
-        .select('*')
-        .eq('book_id', bookId)
-        .order('chapter_number', { ascending: true });
+      const { data: allPlotCells, error: reloadErr } = await fetchAllRows(() =>
+        db
+          .from('plot_grid_cells')
+          .select('*')
+          .eq('book_id', bookId)
+          .order('chapter_number', { ascending: true })
+          .order('id', { ascending: true })
+      );
 
       if (reloadErr) {
         throw new Error(formatSupabaseError(reloadErr, supabaseService.schema));

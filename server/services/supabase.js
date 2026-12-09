@@ -30,6 +30,38 @@ export function formatSupabaseError(error, schemaName = 'story_architect') {
   return message;
 }
 
+/**
+ * Fetches all matching rows across PostgREST 1,000-row page limits.
+ * Pass a factory returning a fresh query builder with deterministic ordering.
+ */
+export async function fetchAllRows(buildQuery, pageSize = 1000) {
+  const all = [];
+  let from = 0;
+
+  while (true) {
+    const query = buildQuery();
+    const { data, error } =
+      typeof query?.range === 'function'
+        ? await query.range(from, from + pageSize - 1)
+        : await query;
+
+    if (error) {
+      return { data: null, error };
+    }
+
+    const batch = Array.isArray(data) ? data : [];
+    all.push(...batch);
+
+    if (typeof query?.range !== 'function' || batch.length < pageSize) {
+      break;
+    }
+
+    from += pageSize;
+  }
+
+  return { data: all, error: null };
+}
+
 export function createSupabaseService(config) {
   if (!config.hasSupabaseConfig) {
     return {

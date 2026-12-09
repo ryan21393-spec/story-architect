@@ -658,6 +658,7 @@ export function reconcileChapterAnalysis({
   const achievements = [];
   if (allowAchievements) {
     const chapterAchievementKeys = new Set();
+    const chapterAchievementEntityByKey = new Map();
     for (const rawAch of Array.isArray(rawAnalysis?.achievements)
       ? rawAnalysis.achievements
       : []) {
@@ -696,6 +697,18 @@ export function reconcileChapterAnalysis({
       };
       achievements.push(normalizedAch);
 
+      const priorChapterUpsert = chapterAchievementEntityByKey.get(entityKey);
+      if (priorChapterUpsert) {
+        const mergedRecipients = Array.from(
+          new Set([...(priorChapterUpsert.metadata_json.recipients || []), resolvedRecipient])
+        );
+        priorChapterUpsert.metadata_json.recipients = mergedRecipients;
+        if (!priorChapterUpsert.visual_prompt && visualPrompt) {
+          priorChapterUpsert.visual_prompt = visualPrompt;
+        }
+        continue;
+      }
+
       const prevMeta =
         existing?.metadata_json && typeof existing.metadata_json === 'object'
           ? existing.metadata_json
@@ -710,7 +723,7 @@ export function reconcileChapterAnalysis({
         new Set([...(Array.isArray(prevMeta.appearances) ? prevMeta.appearances : []), chapterNumber])
       ).sort((a, b) => a - b);
 
-      entityUpserts.push({
+      const achUpsert = {
         entity_type: 'achievement',
         name: canonicalName,
         first_chapter_number: existing
@@ -736,7 +749,9 @@ export function reconcileChapterAnalysis({
           appearances,
         },
         preserveImage: Boolean(existing?.image_url),
-      });
+      };
+      chapterAchievementEntityByKey.set(entityKey, achUpsert);
+      entityUpserts.push(achUpsert);
     }
   }
 

@@ -22,6 +22,9 @@ function createMockSupabaseService() {
     return filters.every((f) => {
       if (f.op === 'eq') return row[f.col] === f.val;
       if (f.op === 'in') return f.val.includes(row[f.col]);
+      if (f.op === 'ilike') {
+        return String(row[f.col] || '').toLowerCase() === String(f.val || '').toLowerCase();
+      }
       return true;
     });
   }
@@ -31,8 +34,9 @@ function createMockSupabaseService() {
       action: 'select',
       filters: [],
       payload: null,
-      orderCol: null,
-      ascending: true,
+      orders: [],
+      rangeFrom: null,
+      rangeTo: null,
       single: false,
     };
 
@@ -63,9 +67,17 @@ function createMockSupabaseService() {
         state.filters.push({ op: 'in', col, val });
         return builder;
       },
+      ilike(col, val) {
+        state.filters.push({ op: 'ilike', col, val });
+        return builder;
+      },
       order(col, opts = {}) {
-        state.orderCol = col;
-        state.ascending = opts.ascending !== false;
+        state.orders.push({ col, ascending: opts.ascending !== false });
+        return builder;
+      },
+      range(from, to) {
+        state.rangeFrom = from;
+        state.rangeTo = to;
         return builder;
       },
       single() {
@@ -78,6 +90,27 @@ function createMockSupabaseService() {
           let resultData = null;
 
           if (state.action === 'insert') {
+            if (tableName === 'entities') {
+              for (const item of state.payload) {
+                const dup = store.find(
+                  (r) =>
+                    r.book_id === item.book_id &&
+                    r.entity_type === item.entity_type &&
+                    String(r.name || '').toLowerCase() === String(item.name || '').toLowerCase()
+                );
+                if (dup) {
+                  resolve({
+                    data: null,
+                    error: {
+                      code: '23505',
+                      message:
+                        'duplicate key value violates unique constraint "idx_story_architect_entities_canonical"',
+                    },
+                  });
+                  return;
+                }
+              }
+            }
             const created = state.payload.map((item) => ({
               id: item.id || crypto.randomUUID(),
               created_at: new Date().toISOString(),
@@ -119,14 +152,26 @@ function createMockSupabaseService() {
               .map((row) => ({ ...row }));
           }
 
-          if (state.orderCol && Array.isArray(resultData)) {
+          if (state.orders.length > 0 && Array.isArray(resultData)) {
             resultData.sort((a, b) => {
-              const av = a[state.orderCol];
-              const bv = b[state.orderCol];
-              if (av === bv) return 0;
-              const cmp = av < bv ? -1 : 1;
-              return state.ascending ? cmp : -cmp;
+              for (const { col, ascending } of state.orders) {
+                const av = a[col];
+                const bv = b[col];
+                if (av === bv) continue;
+                const cmp = av < bv ? -1 : 1;
+                return ascending ? cmp : -cmp;
+              }
+              return 0;
             });
+          }
+
+          if (state.action === 'select' && Array.isArray(resultData) && !state.single) {
+            if (state.rangeFrom !== null && state.rangeTo !== null) {
+              resultData = resultData.slice(state.rangeFrom, state.rangeTo + 1);
+            } else if (resultData.length > 1000) {
+              // Simulate Supabase PostgREST default 1,000-row limit when .range() is omitted
+              resultData = resultData.slice(0, 1000);
+            }
           }
 
           if (state.single) {
@@ -649,5 +694,71 @@ test('PATCH /api/entities/:entityId/image-lock blocks regeneration/upload while 
     assert.equal(gen2.status, 200);
   });
 });
+
+test('POST /api/analyze-chapter handles >1,000 existing entities without hitting idx_story_architect_entities_canonical', async () => {
+  const mockSupabase = createMockSupabaseService();
+  const mockGemini = createMockGeminiService();
+  const app = createApp({
+    config: {
+      nodeEnv: 'test',
+      supabaseSchema: 'story_architect',
+      supabaseBucketName: 'story-assets',
+      missingEnvVars: [],
+    },
+    supabaseService: mockSupabase,
+    geminiService: mockGemini,
+  });
+
+  await withServer(app, async (baseUrl) => {
+    const createRes = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Romance of the Three Kingdoms',
+        author: 'Luo Guanzhong',
+        chapters: Array.from({ length: 117 }, (_, i) => ({
+          title: `Chapter ${i + 1}`,
+          raw_text: `Chapter ${i + 1} text content.`,
+        })),
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    const bookId = created.book.id;
+    const ch117 = created.chapters[116];
+
+    // Seed 1,050 entities, with Clara Vance placed past row 1,000 so unpaginated SELECT would miss her
+    for (let i = 0; i < 1050; i += 1) {
+      mockSupabase.tables.entities.push({
+        id: `zzzz-${String(i).padStart(4, '0')}`,
+        book_id: bookId,
+        first_chapter_number: 1,
+        entity_type: i === 1049 ? 'character' : 'item',
+        name: i === 1049 ? 'Clara Vance' : `Relic ${String(i).padStart(4, '0')}`,
+        metadata_json: i === 1049 ? { appearances: [1], additionalNames: [] } : {},
+        visual_prompt: 'Prompt',
+        image_url: null,
+        is_custom_image: false,
+      });
+    }
+
+    const analyzeRes = await fetch(`${baseUrl}/api/analyze-chapter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookId, chapterId: ch117.id }),
+    });
+    assert.equal(analyzeRes.status, 200);
+    const analyzed = await analyzeRes.json();
+    assert.equal(analyzed.chapter.status, 'completed');
+    // All 1,050+ entities should be returned (not truncated at 1,000) and Clara Vance reused cleanly
+    assert.ok(analyzed.entities.length > 1050);
+    const clara = analyzed.entities.find(
+      (e) => e.entity_type === 'character' && e.name === 'Clara Vance'
+    );
+    assert.ok(clara);
+    assert.deepEqual(clara.metadata_json.appearances, [1, 117]);
+  });
+});
+
 
 
