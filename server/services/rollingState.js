@@ -20,6 +20,19 @@ export function cleanLabel(value) {
     .replace(/\s+/g, ' ');
 }
 
+export function isDungeonCrawlerCarlBook(bookOrMeta) {
+  const title = String(bookOrMeta?.title || bookOrMeta?.bookTitle || '').trim();
+  const author = String(bookOrMeta?.author || '').trim();
+
+  if (/matt\s+dinniman/i.test(author)) {
+    return true;
+  }
+
+  return /\b(?:dungeon\s+crawler\s+carl|carl['’]?s\s+doomsday\s+scenario|(?:the\s+)?dungeon\s+anarchist['’]?s\s+cookbook|(?:the\s+)?gate\s+of\s+the\s+feral\s+gods|(?:the\s+)?butcher['’]?s\s+masquerade|(?:the\s+)?eye\s+of\s+the\s+bedlam\s+bride|this\s+inevitable\s+ruin)\b/i.test(
+    title
+  );
+}
+
 export function sanitizeRollingState(state) {
   const raw = state && typeof state === 'object' ? state : {};
   const dedupeList = (items) => {
@@ -247,6 +260,8 @@ export function reconcileChapterAnalysis({
   rawAnalysis,
   chapterNumber,
   chapterTitle,
+  bookTitle = '',
+  author = '',
 }) {
   const state = sanitizeRollingState(previousRollingState);
 
@@ -638,6 +653,93 @@ export function reconcileChapterAnalysis({
     });
   }
 
+  // 5b. Dungeon Crawler Carl Achievements (strictly scoped to DCC books)
+  const allowAchievements = isDungeonCrawlerCarlBook({ title: bookTitle, author });
+  const achievements = [];
+  if (allowAchievements) {
+    const chapterAchievementKeys = new Set();
+    for (const rawAch of Array.isArray(rawAnalysis?.achievements)
+      ? rawAnalysis.achievements
+      : []) {
+      const rawName = cleanLabel(rawAch?.name)
+        .replace(/^new\s+achievement!\s*/i, '')
+        .trim();
+      if (!rawName) continue;
+
+      const rawRecipient = cleanLabel(rawAch?.recipient || 'Unknown Crawler');
+      const rKey = normalizeKey(rawRecipient);
+      const resolvedRecipient =
+        aliasToCanonical.get(rKey)?.canonicalName ||
+        seenCharMap.get(rKey) ||
+        rawRecipient;
+
+      const dedupeKey = `${normalizeKey(rawName)}::${normalizeKey(resolvedRecipient)}`;
+      if (chapterAchievementKeys.has(dedupeKey)) continue;
+      chapterAchievementKeys.add(dedupeKey);
+
+      const entityKey = normalizeKey(rawName);
+      const existing = entityLookup.get(`achievement::${entityKey}`);
+      const canonicalName = existing?.name || rawName;
+      const isNew = !(existing && existing.first_chapter_number < chapterNumber);
+
+      const achievementClass = cleanLabel(rawAch?.achievementClass || 'Standard') || 'Standard';
+      const descriptionAndReward = cleanLabel(rawAch?.descriptionAndReward || '');
+      const visualPrompt = cleanLabel(rawAch?.visualPrompt || '');
+
+      const normalizedAch = {
+        name: canonicalName,
+        isNew,
+        recipient: resolvedRecipient,
+        achievementClass,
+        descriptionAndReward,
+        visualPrompt,
+      };
+      achievements.push(normalizedAch);
+
+      const prevMeta =
+        existing?.metadata_json && typeof existing.metadata_json === 'object'
+          ? existing.metadata_json
+          : {};
+      const prevRecipients = Array.isArray(prevMeta.recipients)
+        ? prevMeta.recipients
+        : prevMeta.recipient
+          ? [prevMeta.recipient]
+          : [];
+      const recipients = Array.from(new Set([...prevRecipients, resolvedRecipient]));
+      const appearances = Array.from(
+        new Set([...(Array.isArray(prevMeta.appearances) ? prevMeta.appearances : []), chapterNumber])
+      ).sort((a, b) => a - b);
+
+      entityUpserts.push({
+        entity_type: 'achievement',
+        name: canonicalName,
+        first_chapter_number: existing
+          ? Math.min(existing.first_chapter_number, chapterNumber)
+          : chapterNumber,
+        visual_prompt:
+          existing?.visual_prompt && existing.first_chapter_number < chapterNumber
+            ? existing.visual_prompt
+            : visualPrompt || existing?.visual_prompt || '',
+        metadata_json: {
+          recipient: resolvedRecipient,
+          recipients,
+          achievementClass: achievementClass || prevMeta.achievementClass || 'Standard',
+          descriptionAndReward: descriptionAndReward || prevMeta.descriptionAndReward || '',
+          chapterNotes: {
+            ...(prevMeta.chapterNotes || {}),
+            [chapterNumber]: {
+              recipient: resolvedRecipient,
+              achievementClass,
+              descriptionAndReward,
+            },
+          },
+          appearances,
+        },
+        preserveImage: Boolean(existing?.image_url),
+      });
+    }
+  }
+
   // 6. Running Themes
   const chapterThemeKeys = new Set();
   const runningThemes = [];
@@ -715,6 +817,7 @@ export function reconcileChapterAnalysis({
     characters,
     importantLocations,
     importantItems,
+    ...(allowAchievements ? { achievements } : {}),
     runningThemes,
     plotGridUpdates: plotGridUpdates.map((cell) => ({
       plotColumnName: cell.plot_column_name,

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildRollingStateFromChapters,
   DEFAULT_ROLLING_STATE,
+  isDungeonCrawlerCarlBook,
   reconcileChapterAnalysis,
   sanitizeRollingState,
 } from '../services/rollingState.js';
@@ -623,5 +624,90 @@ test('reconcileChapterAnalysis preserves isTitleOrRank, chronologicalOrder, and 
   assert.equal(metaNames[2].firstChapterNumber, 4);
   assert.equal(metaNames[2].formerFromChapter, undefined);
 });
+
+test('reconcileChapterAnalysis extracts achievements and achievement entities strictly for Dungeon Crawler Carl books', () => {
+  assert.equal(isDungeonCrawlerCarlBook({ title: 'Dungeon Crawler Carl', author: '' }), true);
+  assert.equal(isDungeonCrawlerCarlBook({ title: "Carl's Doomsday Scenario", author: 'Matt Dinniman' }), true);
+  assert.equal(isDungeonCrawlerCarlBook({ title: 'Jurassic Park', author: 'Michael Crichton' }), false);
+
+  const sampleRawAnalysis = {
+    summaryAndSetting: {
+      chapterSummary: 'Carl enters the dungeon.',
+      timePeriod: 'Collapse Night',
+      atmosphere: 'Chaotic',
+      backdrop: 'Stairwell',
+      visualPrompt: 'Glowing dungeon staircase',
+    },
+    plotAndConflict: {
+      keyEvents: ['Carl defeats a goblin.'],
+      centralConflict: 'Surviving the first floor.',
+      visualPrompt: 'Crawler facing goblin',
+    },
+    characters: [
+      {
+        canonicalName: 'Carl',
+        isNew: true,
+        nameEtymologyAndMeaning: 'Free man.',
+        additionalNames: [],
+        traitsAndCharacteristics: ['Resourceful'],
+        chapterSynopsis: 'Enters the World Dungeon with Princess Donut.',
+        visualPrompt: 'Crawler in leather jacket and boxer shorts',
+      },
+    ],
+    importantLocations: [],
+    importantItems: [],
+    achievements: [
+      {
+        name: 'New Achievement! War Criminal',
+        recipient: 'Carl',
+        achievementClass: 'Silver',
+        descriptionAndReward: 'Killed multiple enemies with an improvised explosion. Reward: Silver Weapon Box.',
+        visualPrompt: 'Silver heraldic crest depicting a fiery blast',
+      },
+    ],
+    runningThemes: [],
+    plotGridUpdates: [],
+  };
+
+  // DCC book includes achievements + emits achievement entity
+  const dccResult = reconcileChapterAnalysis({
+    previousRollingState: undefined,
+    existingEntities: [],
+    rawAnalysis: sampleRawAnalysis,
+    chapterNumber: 1,
+    chapterTitle: 'Chapter 1',
+    bookTitle: 'Dungeon Crawler Carl',
+    author: 'Matt Dinniman',
+  });
+
+  assert.equal(dccResult.normalizedAnalysis.achievements.length, 1);
+  assert.equal(dccResult.normalizedAnalysis.achievements[0].name, 'War Criminal');
+  assert.equal(dccResult.normalizedAnalysis.achievements[0].recipient, 'Carl');
+  assert.equal(dccResult.normalizedAnalysis.achievements[0].achievementClass, 'Silver');
+
+  const achEntity = dccResult.entityUpserts.find((e) => e.entity_type === 'achievement');
+  assert.ok(achEntity);
+  assert.equal(achEntity.name, 'War Criminal');
+  assert.equal(achEntity.metadata_json.achievementClass, 'Silver');
+  assert.equal(achEntity.metadata_json.recipient, 'Carl');
+
+  // Non-DCC book ignores achievements completely
+  const nonDccResult = reconcileChapterAnalysis({
+    previousRollingState: undefined,
+    existingEntities: [],
+    rawAnalysis: sampleRawAnalysis,
+    chapterNumber: 1,
+    chapterTitle: 'Chapter 1',
+    bookTitle: 'Jurassic Park',
+    author: 'Michael Crichton',
+  });
+
+  assert.equal(nonDccResult.normalizedAnalysis.achievements, undefined);
+  assert.equal(
+    nonDccResult.entityUpserts.some((e) => e.entity_type === 'achievement'),
+    false
+  );
+});
+
 
 

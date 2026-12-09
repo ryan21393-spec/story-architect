@@ -79,7 +79,7 @@ export function VisualCard({
   const mediaRatioClass =
     entityType === 'character' || entityType === 'character_variant'
       ? 'portrait'
-      : entityType === 'item'
+      : entityType === 'item' || entityType === 'achievement'
         ? 'square'
         : '';
 

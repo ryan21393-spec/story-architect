@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Sparkles,
+  Trophy,
   Users,
   Wand2,
   X,
@@ -26,6 +27,10 @@ import {
   isPrologueTitle,
 } from '../utils/chapterSplitter.js';
 import { buildChapterAdditionalNames } from '../utils/additionalNames.js';
+import {
+  getAchievementClassModifier,
+  isDungeonCrawlerCarlBook,
+} from '../utils/bookFeatures.js';
 
 function normalizeKey(value) {
   return String(value || '')
@@ -156,6 +161,8 @@ export function ChapterView({
     };
   };
 
+  const isDccBook = isDungeonCrawlerCarlBook(book);
+
   // Gather all entities associated with this chapter for "Generate All Images for Chapter"
   const chapterVisualEntities = useMemo(() => {
     if (!chapter || !analysis) return [];
@@ -177,8 +184,18 @@ export function ChapterView({
       const ent = entityMap.get(`item::${normalizeKey(item.name)}`);
       if (ent) list.push(ent);
     }
+    if (isDccBook) {
+      const seenAchIds = new Set();
+      for (const ach of analysis.achievements || []) {
+        const ent = entityMap.get(`achievement::${normalizeKey(ach.name)}`);
+        if (ent && !seenAchIds.has(ent.id)) {
+          seenAchIds.add(ent.id);
+          list.push(ent);
+        }
+      }
+    }
     return list;
-  }, [chapter, analysis, settingEntity, plotSceneEntity, entityMap, variantsByParent]);
+  }, [chapter, analysis, settingEntity, plotSceneEntity, entityMap, variantsByParent, isDccBook]);
 
   if (!chapter) {
     return (
@@ -681,6 +698,61 @@ export function ChapterView({
                       onToggleImageLock={onToggleImageLock}
                     >
                       <p className="visual-card-prose">{item.functionAndSignificance}</p>
+                    </VisualCard>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 5b. Dungeon Crawler Carl Achievements */}
+          {isDccBook && analysis.achievements?.length > 0 && (
+            <div className="section-block" id="achievements-section">
+              <div className="section-header">
+                <h2 className="section-title">
+                  <Trophy size={20} style={{ color: 'var(--accent-primary)' }} />
+                  Achievements Won ({analysis.achievements.length})
+                </h2>
+              </div>
+              <div className="visual-cards-grid">
+                {analysis.achievements.map((ach, idx) => {
+                  const ent = entityMap.get(`achievement::${normalizeKey(ach.name)}`);
+                  const isReused = Boolean(
+                    ent && ent.first_chapter_number < chapter.chapter_number
+                  );
+                  const tierMod = getAchievementClassModifier(ach.achievementClass);
+                  return (
+                    <VisualCard
+                      key={ent?.id ? `${ent.id}-${ach.recipient || idx}` : `${chapter.id}-ach-${ach.name}-${idx}`}
+                      entity={ent}
+                      title={ach.name}
+                      subtitle={
+                        ach.recipient ? `Won by ${ach.recipient}` : undefined
+                      }
+                      entityType="achievement"
+                      isNew={Boolean(ach.isNew)}
+                      isReusedPortrait={isReused}
+                      visualPrompt={ent?.visual_prompt || ach.visualPrompt}
+                      generating={Boolean(ent && busyImageIds.has(ent.id))}
+                      uploading={Boolean(ent && uploadingImageIds.has(ent.id))}
+                      locking={Boolean(ent && lockingImageIds?.has(ent.id))}
+                      onGenerateImage={onGenerateImage}
+                      onUploadImage={onUploadImage}
+                      onToggleImageLock={onToggleImageLock}
+                    >
+                      <div className="achievement-meta-row">
+                        <span className={`badge-tier ${tierMod}`}>
+                          {ach.achievementClass || 'Standard'} Class
+                        </span>
+                        {ach.recipient && (
+                          <span className="badge badge-neutral">
+                            Recipient: {ach.recipient}
+                          </span>
+                        )}
+                      </div>
+                      {ach.descriptionAndReward && (
+                        <p className="visual-card-prose">{ach.descriptionAndReward}</p>
+                      )}
                     </VisualCard>
                   );
                 })}

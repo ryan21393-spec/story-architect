@@ -116,6 +116,8 @@ export function createAnalysisRouter({ supabaseService, geminiService }) {
         rawAnalysis,
         chapterNumber: chapter.chapter_number,
         chapterTitle: chapter.title,
+        bookTitle: book.title,
+        author: book.author,
       });
 
       // 6. Persist entities (preserving existing portraits & is_custom_image)

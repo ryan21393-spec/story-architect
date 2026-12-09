@@ -149,6 +149,72 @@
   border-color: #cfa96d;
 }
 
+/* Dungeon Crawler Carl Achievement Badges */
+.achievement-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.badge-tier {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+}
+
+.badge-tier.tier-bronze {
+  background-color: #f3e4d7;
+  color: #7c421a;
+  border-color: #dcb89a;
+}
+
+.badge-tier.tier-silver {
+  background-color: #eceff3;
+  color: #3e4c5e;
+  border-color: #c5ced9;
+}
+
+.badge-tier.tier-gold {
+  background-color: #fbf0cf;
+  color: #875b00;
+  border-color: #e6c667;
+}
+
+.badge-tier.tier-platinum {
+  background-color: #e6f2f6;
+  color: #1f5368;
+  border-color: #add3e0;
+}
+
+.badge-tier.tier-legendary {
+  background-color: #fbe6d4;
+  color: #a63d08;
+  border-color: #eba875;
+}
+
+.badge-tier.tier-celestial {
+  background-color: #ece8fa;
+  color: #462d85;
+  border-color: #c6b8f0;
+}
+
+.badge-tier.tier-cursed {
+  background-color: #f9e0df;
+  color: #841d18;
+  border-color: #e3aaa6;
+}
+
+.badge-tier.tier-standard {
+  background-color: var(--accent-ochre-soft);
+  color: var(--accent-ochre);
+  border-color: #e7d2a8;
+}
+
 /* Alerts & Banners */
 .banner {
   display: flex;

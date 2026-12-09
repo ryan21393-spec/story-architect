@@ -1,8 +1,12 @@
 import { useMemo, useState } from 'react';
-import { Compass, MapPin, Package, Search, Users } from 'lucide-react';
+import { Compass, MapPin, Package, Search, Trophy, Users } from 'lucide-react';
 import { VisualCard } from '../components/VisualCard.jsx';
 import { AdditionalNamesSection } from '../components/AdditionalNamesSection.jsx';
 import { getChapterDisplayInfo } from '../utils/chapterSplitter.js';
+import {
+  getAchievementClassModifier,
+  isDungeonCrawlerCarlBook,
+} from '../utils/bookFeatures.js';
 
 export function EntityIndexView({
   mode, // 'characters' | 'world'
@@ -18,8 +22,9 @@ export function EntityIndexView({
   onJumpToChapterNumber,
 }) {
   const [search, setSearch] = useState('');
-  const [subFilter, setSubFilter] = useState('all'); // 'all' | 'location' | 'item'
+  const [subFilter, setSubFilter] = useState('all'); // 'all' | 'location' | 'item' | 'achievement'
   const [selectedPhaseByChar, setSelectedPhaseByChar] = useState({});
+  const isDccBook = isDungeonCrawlerCarlBook(book);
 
   const variantsByParent = useMemo(() => {
     const map = new Map();
@@ -46,7 +51,14 @@ export function EntityIndexView({
         if (mode === 'characters') return ent.entity_type === 'character';
         if (subFilter === 'location') return ent.entity_type === 'location';
         if (subFilter === 'item') return ent.entity_type === 'item';
-        return ent.entity_type === 'location' || ent.entity_type === 'item';
+        if (subFilter === 'achievement') {
+          return isDccBook && ent.entity_type === 'achievement';
+        }
+        return (
+          ent.entity_type === 'location' ||
+          ent.entity_type === 'item' ||
+          (isDccBook && ent.entity_type === 'achievement')
+        );
       })
       .filter((ent) => {
         if (!query) return true;
@@ -54,7 +66,7 @@ export function EntityIndexView({
         return ent.name.toLowerCase().includes(query) || metaText.includes(query);
       })
       .sort((a, b) => a.first_chapter_number - b.first_chapter_number || a.name.localeCompare(b.name));
-  }, [entities, mode, subFilter, search]);
+  }, [entities, mode, subFilter, search, isDccBook]);
 
   const isCharacters = mode === 'characters';
   const chapterByNumber = useMemo(() => {
@@ -68,11 +80,19 @@ export function EntityIndexView({
       <header className="page-header">
         <div>
           <div className="page-eyebrow">{book.title} &middot; Encyclopedia</div>
-          <h1>{isCharacters ? 'Character Index' : 'Locations & Items Index'}</h1>
+          <h1>
+            {isCharacters
+              ? 'Character Index'
+              : isDccBook
+                ? 'Locations, Items & Achievements'
+                : 'Locations & Items Index'}
+          </h1>
           <p className="page-subtitle">
             {isCharacters
               ? 'Canonical cast registry across the full book. Generating or uploading a portrait here updates every chapter where the character appears.'
-              : 'Important places, artifacts, and recurring objects tracked across chapters with persistent visual artwork.'}
+              : isDccBook
+                ? 'Important places, items, and Dungeon AI Achievements tracked across chapters with persistent visual artwork.'
+                : 'Important places, artifacts, and recurring objects tracked across chapters with persistent visual artwork.'}
           </p>
         </div>
       </header>
@@ -88,7 +108,9 @@ export function EntityIndexView({
             placeholder={
               isCharacters
                 ? 'Search characters, traits, or etymology…'
-                : 'Search locations, items, or significance…'
+                : isDccBook
+                  ? 'Search locations, items, achievements, or recipients…'
+                  : 'Search locations, items, or significance…'
             }
           />
         </div>
@@ -119,6 +141,16 @@ export function EntityIndexView({
               <Package size={14} />
               Items &amp; Objects
             </button>
+            {isDccBook && (
+              <button
+                type="button"
+                className={`ingest-tab ${subFilter === 'achievement' ? 'active' : ''}`}
+                onClick={() => setSubFilter('achievement')}
+              >
+                <Trophy size={14} />
+                Achievements
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -165,13 +197,17 @@ export function EntityIndexView({
                 key={displayedEntity.id}
                 entity={displayedEntity}
                 title={entity.name}
-                subtitle={`${
-                  entity.entity_type === 'character'
-                    ? 'Character'
-                    : entity.entity_type === 'location'
-                      ? 'Location'
-                      : 'Item / Object'
-                } · Debut ${debutLabel}`}
+                subtitle={
+                  entity.entity_type === 'achievement'
+                    ? `Achievement${meta.recipient ? ` · Won by ${meta.recipient}` : ''} · ${debutLabel}`
+                    : `${
+                        entity.entity_type === 'character'
+                          ? 'Character'
+                          : entity.entity_type === 'location'
+                            ? 'Location'
+                            : 'Item / Object'
+                      } · Debut ${debutLabel}`
+                }
                 entityType={displayedEntity.entity_type}
                 variantBadge={
                   displayedEntity.entity_type === 'character_variant'
@@ -215,6 +251,25 @@ export function EntityIndexView({
                   </div>
                 )}
 
+                {entity.entity_type === 'achievement' && (
+                  <div className="achievement-meta-row">
+                    <span
+                      className={`badge-tier ${getAchievementClassModifier(meta.achievementClass)}`}
+                    >
+                      {meta.achievementClass || 'Standard'} Class
+                    </span>
+                    {Array.isArray(meta.recipients) && meta.recipients.length > 0 ? (
+                      <span className="badge badge-neutral">
+                        Won by: {meta.recipients.join(', ')}
+                      </span>
+                    ) : (
+                      meta.recipient && (
+                        <span className="badge badge-neutral">Won by: {meta.recipient}</span>
+                      )
+                    )}
+                  </div>
+                )}
+
                 {meta.nameEtymologyAndMeaning && (
                   <div className="etymology-box">
                     <strong>Name Etymology &amp; Meaning:</strong> {meta.nameEtymologyAndMeaning}
@@ -235,9 +290,15 @@ export function EntityIndexView({
                   </div>
                 )}
 
-                {(meta.latestSynopsis || meta.significance || meta.functionAndSignificance) && (
+                {(meta.latestSynopsis ||
+                  meta.significance ||
+                  meta.functionAndSignificance ||
+                  meta.descriptionAndReward) && (
                   <p className="visual-card-prose">
-                    {meta.latestSynopsis || meta.significance || meta.functionAndSignificance}
+                    {meta.latestSynopsis ||
+                      meta.significance ||
+                      meta.functionAndSignificance ||
+                      meta.descriptionAndReward}
                   </p>
                 )}
 

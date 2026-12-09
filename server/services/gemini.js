@@ -1,4 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { isDungeonCrawlerCarlBook } from './rollingState.js';
 
 export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
@@ -252,6 +253,56 @@ export const CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
   ],
 };
 
+export const DCC_CHAPTER_ANALYSIS_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    ...CHAPTER_ANALYSIS_RESPONSE_SCHEMA.properties,
+    achievements: {
+      type: Type.ARRAY,
+      description:
+        'Dungeon AI Achievements earned or unlocked in this chapter (e.g., "New Achievement! ..."), including who won each achievement, its tier/class (Bronze, Silver, Gold, Platinum, Legendary, Celestial, Quest, Cursed, etc.), and reward/description.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: {
+            type: Type.STRING,
+            description:
+              'Official achievement title without the "New Achievement!" prefix.',
+          },
+          recipient: {
+            type: Type.STRING,
+            description:
+              'Canonical name of the character/crawler who earned this achievement (e.g., "Carl", "Princess Donut", "Carl & Princess Donut", or "Party"). Reuse canonical names from rollingState.seenCharacters.',
+          },
+          achievementClass: {
+            type: Type.STRING,
+            description:
+              'Tier/class/rarity of the achievement as stated or shown in the chapter (e.g., "Bronze", "Silver", "Gold", "Platinum", "Legendary", "Celestial", "Quest", "Cursed", or "Standard" if unspecified).',
+          },
+          descriptionAndReward: {
+            type: Type.STRING,
+            description:
+              'What triggered the achievement, key Dungeon AI commentary, and any reward or loot box granted.',
+          },
+          visualPrompt: {
+            type: Type.STRING,
+            description:
+              'Detailed still-life editorial illustration prompt of a decorative achievement medallion, crest, or loot box matching the achievement theme and metallic class palette (no text overlays).',
+          },
+        },
+        required: [
+          'name',
+          'recipient',
+          'achievementClass',
+          'descriptionAndReward',
+          'visualPrompt',
+        ],
+      },
+    },
+  },
+  required: [...CHAPTER_ANALYSIS_RESPONSE_SCHEMA.required, 'achievements'],
+};
+
 export const PLOT_THREAD_SCAN_SCHEMA = {
   type: Type.OBJECT,
   properties: {
@@ -280,6 +331,7 @@ function getAspectRatioForEntityType(entityType) {
     case 'character_variant':
       return '3:4';
     case 'item':
+    case 'achievement':
       return '1:1';
     case 'setting':
     case 'plot_scene':
@@ -320,7 +372,7 @@ export function createGeminiService(config) {
     }) {
       const client = requireAi();
 
-      const systemInstruction = [
+      const systemInstructionLines = [
         'You are a master literary scholar, narrative architect, and art director.',
         'Analyze the provided chapter thoroughly and return strictly structured JSON adhering to the responseSchema.',
         'Strict Point-in-Time (Anti-Spoiler) Rule:',
@@ -340,7 +392,23 @@ export function createGeminiService(config) {
         '- In epic, ensemble, or multi-arc books, expect 4 to 10+ distinct subplot columns to emerge naturally across chapters (e.g., specific brotherhoods, rebellions, faction campaigns, court intrigues, romances, or major personal arcs); whenever a chapter introduces or advances such a thread alongside the Main Plot, give it its own subplot column.',
         '- Reuse exact subplot column names from rollingState.subplotColumns whenever an established subplot continues, rather than creating duplicate/renamed columns for the same thread.',
         '- CRITICAL OVERLAP RULE: When a pivotal event simultaneously advances the Main Plot AND initiates or advances a specific subplot (for example, an oath of brotherhood advancing both "Main Plot" and "The Sworn Brotherhood"), record entries in BOTH columns—never skip a subplot column just because the event already appears under "Main Plot".',
-      ].join('\n');
+      ];
+
+      const includeAchievements = isDungeonCrawlerCarlBook({
+        title: bookTitle,
+        author,
+      });
+
+      if (includeAchievements) {
+        systemInstructionLines.push(
+          'Dungeon Crawler Carl Achievements Rule:',
+          '- Scan the chapter text carefully for every Dungeon AI Achievement announcement ("New Achievement!", "Achievement:", or explicitly awarded achievements in this chapter).',
+          '- For each achievement won in THIS chapter, add an entry to achievements[] with: (1) name (official achievement title without the "New Achievement!" prefix), (2) recipient (canonical character/crawler name from rollingState.seenCharacters, e.g. "Carl", "Princess Donut", "Carl & Princess Donut"), (3) achievementClass (the exact tier/class such as "Bronze", "Silver", "Gold", "Platinum", "Legendary", "Celestial", "Quest", "Cursed", or "Standard" if unnamed), (4) descriptionAndReward (what earned it, Dungeon AI flavor summary, and any reward/box granted), and (5) visualPrompt (a 1:1 medallion/emblem or loot box illustration matching the achievement class palette, with no text overlays).',
+          '- Only include achievements actually unlocked in THIS chapter (do not leak achievements from later chapters).'
+        );
+      }
+
+      const systemInstruction = systemInstructionLines.join('\n');
 
       const normalizedTitle = String(chapterTitle || '').trim();
       const isPrologue = /^(prologue|opening\s*\/\s*prologue|preface|foreword)\b/i.test(
@@ -369,7 +437,9 @@ export function createGeminiService(config) {
       const generateConfig = {
         systemInstruction,
         responseMimeType: 'application/json',
-        responseSchema: CHAPTER_ANALYSIS_RESPONSE_SCHEMA,
+        responseSchema: includeAchievements
+          ? DCC_CHAPTER_ANALYSIS_RESPONSE_SCHEMA
+          : CHAPTER_ANALYSIS_RESPONSE_SCHEMA,
       };
 
       if (/^gemini-3/i.test(config.geminiTextModel)) {

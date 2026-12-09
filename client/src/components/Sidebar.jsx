@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { getChapterDisplayInfo } from '../utils/chapterSplitter.js';
+import { isDungeonCrawlerCarlBook } from '../utils/bookFeatures.js';
 
 export function Sidebar({
   activeView,
@@ -28,9 +29,13 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }) {
+  const isDccBook = isDungeonCrawlerCarlBook(activeBook);
   const characterCount = entities.filter((e) => e.entity_type === 'character').length;
   const worldCount = entities.filter(
-    (e) => e.entity_type === 'location' || e.entity_type === 'item'
+    (e) =>
+      e.entity_type === 'location' ||
+      e.entity_type === 'item' ||
+      (isDccBook && e.entity_type === 'achievement')
   ).length;
 
   const handleNav = (view) => {
