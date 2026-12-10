@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import sharp from 'sharp';
+import express from 'express';
 import { createApp } from '../app.js';
+import { createWorkshopRouter } from '../routes/workshop.js';
 
 /**
  * Lightweight in-memory Supabase query mock supporting the subset of
@@ -1153,6 +1155,71 @@ test('Workshop Mode: mode toggle, What-If branching from chapter, Olivia/Chuck g
     assert.equal(sourceDetail.workshopNotes.length, 0);
   });
 });
+
+test('POST /api/workshop/export-google-doc validates script.google.com URL and returns pre-populated Doc URL', async () => {
+  const mockSupabase = createMockSupabaseService();
+  const mockGemini = createMockGeminiService();
+  const forwardedCalls = [];
+
+  const testApp = express();
+  testApp.use(express.json());
+  testApp.use(
+    '/api/workshop',
+    createWorkshopRouter({
+      supabaseService: mockSupabase,
+      geminiService: mockGemini,
+      config: {},
+      fetchImpl: async (url, init) => {
+        forwardedCalls.push({ url, init });
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              ok: true,
+              id: 'doc_script_123',
+              url: 'https://docs.google.com/document/d/doc_script_123/edit',
+            }),
+        };
+      },
+    })
+  );
+
+  await withServer(testApp, async (baseUrl) => {
+    // Reject non-Apps-Script URLs cleanly (SSRF guard)
+    const badRes = await fetch(`${baseUrl}/api/workshop/export-google-doc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        noteTitle: 'Duel Outline',
+        markdownContent: '## Beats\n- Clash',
+        appsScriptUrl: 'https://evil.example.com/steal',
+      }),
+    });
+    assert.equal(badRes.status, 400);
+
+    // Forward valid Apps Script URL and return Google Doc URL
+    const okRes = await fetch(`${baseUrl}/api/workshop/export-google-doc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bookTitle: 'Inner Shadows',
+        chapterLabel: 'Chapter 4',
+        persona: 'Olivia (Novel Architect)',
+        noteTitle: 'Duel Outline',
+        markdownContent: '## Beats\n- Clash',
+        appsScriptUrl: 'https://script.google.com/macros/s/test-deploy/exec',
+      }),
+    });
+    assert.equal(okRes.status, 200);
+    const data = await okRes.json();
+    assert.equal(data.id, 'doc_script_123');
+    assert.equal(data.url, 'https://docs.google.com/document/d/doc_script_123/edit');
+    assert.equal(forwardedCalls.length, 1);
+    assert.equal(forwardedCalls[0].url, 'https://script.google.com/macros/s/test-deploy/exec');
+  });
+});
+
 
 
 

@@ -5,7 +5,25 @@ import { buildRollingStateFromChapters, sanitizeRollingState } from '../services
 const VALID_PERSONAS = new Set(['olivia', 'chuck']);
 const VALID_ACTIONS = new Set(['outline', 'draft_intake', 'heavy_editing', 'what_if_branch']);
 
-export function createWorkshopRouter({ supabaseService, geminiService }) {
+function isAllowedAppsScriptUrl(value) {
+  try {
+    const parsed = new URL(String(value || '').trim());
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'script.google.com' &&
+      parsed.pathname.startsWith('/macros/')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function createWorkshopRouter({
+  supabaseService,
+  geminiService,
+  config = {},
+  fetchImpl = globalThis.fetch,
+}) {
   const router = Router();
 
   // GET /api/workshop/notes?bookId=...
@@ -325,6 +343,81 @@ export function createWorkshopRouter({ supabaseService, geminiService }) {
         actionType,
         chapterId: targetChapter?.id || null,
         suggestedTitle,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // POST /api/workshop/export-google-doc — Forward note to configured Google Apps Script Web App to create a pre-filled Google Doc
+  router.post('/export-google-doc', async (req, res, next) => {
+    try {
+      const {
+        bookTitle = '',
+        chapterLabel = '',
+        persona = '',
+        noteTitle = 'Workshop Note',
+        markdownContent = '',
+        appsScriptUrl = '',
+      } = req.body || {};
+
+      const cleanMarkdown = String(markdownContent || '').trim();
+      if (!cleanMarkdown) {
+        return res.status(400).json({ error: 'markdownContent is required.' });
+      }
+
+      const targetUrl = String(config?.googleAppsScriptUrl || appsScriptUrl || '').trim();
+      if (!targetUrl) {
+        return res.status(400).json({
+          error: 'No Google Apps Script Web App URL configured.',
+        });
+      }
+      if (!isAllowedAppsScriptUrl(targetUrl)) {
+        return res.status(400).json({
+          error: 'Apps Script URL must start with https://script.google.com/macros/.',
+        });
+      }
+
+      const documentTitle = [bookTitle, chapterLabel, noteTitle]
+        .map((p) => String(p || '').trim())
+        .filter(Boolean)
+        .join(' - ') || 'Workshop Note';
+
+      const upstream = await fetchImpl(targetUrl, {
+        method: 'POST',
+        redirect: 'follow',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: documentTitle,
+          noteTitle: String(noteTitle || '').trim() || 'Workshop Note',
+          bookTitle: String(bookTitle || '').trim(),
+          chapterLabel: String(chapterLabel || '').trim(),
+          persona: String(persona || '').trim(),
+          markdownContent: cleanMarkdown,
+        }),
+      });
+
+      const rawText = await upstream.text();
+      let payload = null;
+      try {
+        payload = JSON.parse(rawText);
+      } catch {
+        payload = null;
+      }
+
+      if (!upstream.ok || !payload?.url || !String(payload.url).startsWith('https://docs.google.com/')) {
+        return res.status(502).json({
+          error:
+            payload?.error ||
+            `Google Apps Script returned an unexpected response (${upstream.status}). Check that your deployment allows "Anyone" access.`,
+        });
+      }
+
+      res.json({
+        id: payload.id || null,
+        url: payload.url,
       });
     } catch (err) {
       next(err);

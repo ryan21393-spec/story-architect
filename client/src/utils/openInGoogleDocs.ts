@@ -5,6 +5,8 @@ export interface OpenNoteInGoogleDocsOptions {
   noteTitle: string;
   markdownContent: string;
   clientId?: string;
+  appsScriptUrl?: string;
+  useServerAppsScript?: boolean;
   fetchImpl?: typeof fetch;
   clipboardImpl?: {
     write?: (data: ClipboardItem[]) => Promise<void>;
@@ -16,7 +18,7 @@ export interface OpenNoteInGoogleDocsOptions {
 }
 
 export interface OpenNoteInGoogleDocsResult {
-  mode: 'drive_api' | 'clipboard_fallback';
+  mode: 'apps_script' | 'drive_api' | 'clipboard_fallback';
   url: string;
   fileId?: string;
   buttonLabel: 'Opened in Google Docs' | 'Copied & Opened docs.new';
@@ -26,11 +28,120 @@ export interface OpenNoteInGoogleDocsResult {
 export const FALLBACK_TOAST_MESSAGE =
   'Note copied with formatting — press Ctrl+V (or Paste) in your new Google Doc.';
 
+export const GOOGLE_APPS_SCRIPT_CODE = `function doPost(e) {
+  try {
+    var payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    var docTitle = payload.title || payload.noteTitle || 'Story Architect Note';
+    var doc = DocumentApp.create(docTitle);
+    var body = doc.getBody();
+
+    var headerTitle = payload.noteTitle || docTitle;
+    var titlePara = body.appendParagraph(headerTitle);
+    titlePara.setHeading(DocumentApp.ParagraphHeading.HEADING1);
+
+    var metaParts = [];
+    if (payload.bookTitle) metaParts.push('Book: ' + payload.bookTitle);
+    if (payload.chapterLabel) metaParts.push('Section: ' + payload.chapterLabel);
+    if (payload.persona) metaParts.push('Architect: ' + payload.persona);
+    if (metaParts.length > 0) {
+      var metaPara = body.appendParagraph(metaParts.join('  •  '));
+      metaPara.editAsText().setItalic(true);
+    }
+
+    var lines = String(payload.markdownContent || '').replace(/\\r\\n/g, '\\n').split('\\n');
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+
+      if (/^---+$/.test(line) || /^\\*\\*\\*+$/.test(line)) {
+        body.appendHorizontalRule();
+        continue;
+      }
+
+      var hMatch = line.match(/^(#{1,4})\\s+(.+)$/);
+      if (hMatch) {
+        var level = hMatch[1].length;
+        var headingEnum = level === 1
+          ? DocumentApp.ParagraphHeading.HEADING1
+          : level === 2
+            ? DocumentApp.ParagraphHeading.HEADING2
+            : DocumentApp.ParagraphHeading.HEADING3;
+        var hp = appendFormattedParagraph(body, hMatch[2].trim(), false, null);
+        hp.setHeading(headingEnum);
+        continue;
+      }
+
+      var bulletMatch = line.match(/^[-*+]\\s+(.+)$/);
+      if (bulletMatch) {
+        appendFormattedParagraph(body, bulletMatch[1].trim(), true, DocumentApp.GlyphType.BULLET);
+        continue;
+      }
+
+      var numMatch = line.match(/^\\d+\\.\\s+(.+)$/);
+      if (numMatch) {
+        appendFormattedParagraph(body, numMatch[1].trim(), true, DocumentApp.GlyphType.NUMBER);
+        continue;
+      }
+
+      appendFormattedParagraph(body, line.replace(/^>\\s?/, ''), false, null);
+    }
+
+    doc.saveAndClose();
+    return ContentService
+      .createTextOutput(JSON.stringify({ ok: true, id: doc.getId(), url: doc.getUrl() }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService
+      .createTextOutput(JSON.stringify({ ok: false, error: String(err && err.message || err) }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+function appendFormattedParagraph(body, rawText, isListItem, glyphType) {
+  var segments = [];
+  var plain = '';
+  var regex = /\\*\\*([^*]+)\\*\\*/g;
+  var lastIndex = 0;
+  var match;
+  while ((match = regex.exec(rawText)) !== null) {
+    if (match.index > lastIndex) {
+      plain += rawText.slice(lastIndex, match.index);
+    }
+    var start = plain.length;
+    plain += match[1];
+    var end = plain.length - 1;
+    if (end >= start) {
+      segments.push({ start: start, end: end });
+    }
+    lastIndex = regex.lastIndex;
+  }
+  if (lastIndex < rawText.length) {
+    plain += rawText.slice(lastIndex);
+  }
+  if (!plain) plain = rawText;
+
+  var el = isListItem
+    ? body.appendListItem(plain).setGlyphType(glyphType)
+    : body.appendParagraph(plain);
+  var textObj = el.editAsText();
+  for (var s = 0; s < segments.length; s++) {
+    textObj.setBold(segments[s].start, segments[s].end, true);
+  }
+  return el;
+}`;
+
 const GOOGLE_CLIENT_ID_STORAGE_KEY = 'story_architect_google_client_id';
+const GOOGLE_APPS_SCRIPT_STORAGE_KEY = 'story_architect_google_apps_script_url';
+
 let runtimeGoogleClientId = '';
+let runtimeAppsScriptConfigured = false;
 
 export function setRuntimeGoogleClientId(clientId?: string): void {
   runtimeGoogleClientId = String(clientId || '').trim();
+}
+
+export function setRuntimeAppsScriptConfigured(configured?: boolean): void {
+  runtimeAppsScriptConfigured = Boolean(configured);
 }
 
 export function getStoredGoogleClientId(): string {
@@ -59,6 +170,32 @@ export function setStoredGoogleClientId(clientId: string): void {
   }
 }
 
+export function getStoredAppsScriptUrl(): string {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return String(window.localStorage.getItem(GOOGLE_APPS_SCRIPT_STORAGE_KEY) || '').trim();
+    }
+  } catch {
+    // Ignore storage access failures
+  }
+  return '';
+}
+
+export function setStoredAppsScriptUrl(url: string): void {
+  const clean = String(url || '').trim();
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (clean) {
+        window.localStorage.setItem(GOOGLE_APPS_SCRIPT_STORAGE_KEY, clean);
+      } else {
+        window.localStorage.removeItem(GOOGLE_APPS_SCRIPT_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage access failures
+  }
+}
+
 export function getConfiguredGoogleClientId(): string {
   const metaEnv = (
     import.meta as unknown as { env?: Record<string, string | undefined> }
@@ -68,6 +205,14 @@ export function getConfiguredGoogleClientId(): string {
     runtimeGoogleClientId ||
     getStoredGoogleClientId()
   );
+}
+
+export function isAppsScriptConfigured(): boolean {
+  return runtimeAppsScriptConfigured || Boolean(getStoredAppsScriptUrl());
+}
+
+export function hasDirectGoogleDocsIntegration(): boolean {
+  return isAppsScriptConfigured() || Boolean(getConfiguredGoogleClientId());
 }
 
 function escapeHtml(text: string): string {
@@ -354,6 +499,50 @@ async function defaultRequestGoogleAccessToken(clientId: string): Promise<string
   });
 }
 
+function openPendingTabSynchronously(
+  customOpenWindow?: (url?: string | URL, target?: string, features?: string) => Window | null
+): Window | null {
+  if (customOpenWindow || typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    const tab = window.open('', '_blank');
+    if (tab && tab.document) {
+      tab.document.title = 'Creating Google Doc…';
+      tab.document.body.innerHTML =
+        '<div style="font-family:system-ui,sans-serif;padding:48px;max-width:560px;margin:0 auto;color:#1f1b18;">' +
+        '<h1 style="font-size:22px;margin-bottom:8px;">Creating your Google Doc…</h1>' +
+        '<p style="font-size:16px;color:#57534e;">Story Architect is populating your notes automatically. You will be redirected in a moment.</p>' +
+        '</div>';
+    }
+    return tab;
+  } catch {
+    return null;
+  }
+}
+
+function navigateOrOpenTarget(
+  url: string,
+  pendingTab: Window | null,
+  customOpenWindow?: (url?: string | URL, target?: string, features?: string) => Window | null
+): void {
+  if (pendingTab && !pendingTab.closed) {
+    try {
+      pendingTab.opener = null;
+      pendingTab.location.replace(url);
+      return;
+    } catch {
+      // Fallback to normal window.open below
+    }
+  }
+  const doOpenWindow =
+    customOpenWindow ||
+    (typeof window !== 'undefined' ? window.open.bind(window) : undefined);
+  if (doOpenWindow) {
+    doOpenWindow(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
 export async function openNoteInGoogleDocs({
   bookTitle,
   chapterLabel,
@@ -361,6 +550,8 @@ export async function openNoteInGoogleDocs({
   noteTitle,
   markdownContent,
   clientId,
+  appsScriptUrl,
+  useServerAppsScript,
   fetchImpl,
   clipboardImpl,
   clipboardItemCtor,
@@ -372,13 +563,16 @@ export async function openNoteInGoogleDocs({
     throw new Error('Cannot export an empty note to Google Docs.');
   }
 
+  const resolvedAppsScriptUrl = String(
+    appsScriptUrl !== undefined ? appsScriptUrl : getStoredAppsScriptUrl()
+  ).trim();
+  const serverAppsScriptEnabled =
+    useServerAppsScript !== undefined ? useServerAppsScript : runtimeAppsScriptConfigured;
+
   const resolvedClientId = String(
     clientId !== undefined ? clientId : getConfiguredGoogleClientId()
   ).trim();
   const doFetch = fetchImpl || globalThis.fetch;
-  const doOpenWindow =
-    openWindowImpl ||
-    (typeof window !== 'undefined' ? window.open.bind(window) : undefined);
 
   const htmlFragment = markdownToHtmlFragment({
     bookTitle,
@@ -403,68 +597,120 @@ export async function openNoteInGoogleDocs({
     markdownContent: cleanMarkdown,
   });
 
-  // Path 1: Direct Google Drive API upload when a Google OAuth Client ID is configured
+  // Path 1: Zero-login Google Apps Script Web App (1-click pre-populated Google Doc)
+  if (resolvedAppsScriptUrl || serverAppsScriptEnabled) {
+    const pendingTab = openPendingTabSynchronously(openWindowImpl);
+    try {
+      const response = await doFetch('/api/workshop/export-google-doc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          bookTitle: String(bookTitle || '').trim(),
+          chapterLabel: String(chapterLabel || '').trim(),
+          persona: persona ? formatPersonaLabel(persona) : '',
+          noteTitle: String(noteTitle || '').trim() || 'Workshop Note',
+          markdownContent: cleanMarkdown,
+          appsScriptUrl: resolvedAppsScriptUrl || undefined,
+        }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        id?: string;
+        url?: string;
+        error?: string;
+      };
+
+      if (!response.ok || !payload?.url) {
+        throw new Error(
+          payload?.error || `Google Docs export failed (${response.status}).`
+        );
+      }
+
+      navigateOrOpenTarget(payload.url, pendingTab, openWindowImpl);
+      return {
+        mode: 'apps_script',
+        fileId: payload.id || undefined,
+        url: payload.url,
+        buttonLabel: 'Opened in Google Docs',
+      };
+    } catch (err) {
+      if (pendingTab && !pendingTab.closed) {
+        pendingTab.close();
+      }
+      throw err;
+    }
+  }
+
+  // Path 2: Direct Google Drive API upload when a Google OAuth Client ID is configured
   if (resolvedClientId) {
     const requestToken = requestAccessTokenImpl || defaultRequestGoogleAccessToken;
     const accessToken = await requestToken(resolvedClientId);
 
-    const metadata = {
-      name: buildDocumentTitle({ bookTitle, chapterLabel, noteTitle }),
-      mimeType: 'application/vnd.google-apps.document',
-    };
+    const pendingTab = openPendingTabSynchronously(openWindowImpl);
+    try {
+      const metadata = {
+        name: buildDocumentTitle({ bookTitle, chapterLabel, noteTitle }),
+        mimeType: 'application/vnd.google-apps.document',
+      };
 
-    const boundary = `story_architect_doc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const multipartBody = [
-      `--${boundary}`,
-      'Content-Type: application/json; charset=UTF-8',
-      '',
-      JSON.stringify(metadata),
-      `--${boundary}`,
-      'Content-Type: text/html; charset=UTF-8',
-      '',
-      htmlDocument,
-      `--${boundary}--`,
-      '',
-    ].join('\r\n');
+      const boundary = `story_architect_doc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const multipartBody = [
+        `--${boundary}`,
+        'Content-Type: application/json; charset=UTF-8',
+        '',
+        JSON.stringify(metadata),
+        `--${boundary}`,
+        'Content-Type: text/html; charset=UTF-8',
+        '',
+        htmlDocument,
+        `--${boundary}--`,
+        '',
+      ].join('\r\n');
 
-    const uploadResponse = await doFetch(
-      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': `multipart/related; boundary=${boundary}`,
-        },
-        body: multipartBody,
-      }
-    );
-
-    if (!uploadResponse.ok) {
-      const errorText = await uploadResponse.text().catch(() => '');
-      throw new Error(
-        `Google Drive upload failed (${uploadResponse.status})${errorText ? `: ${errorText}` : '.'}`
+      const uploadResponse = await doFetch(
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`,
+          },
+          body: multipartBody,
+        }
       );
-    }
 
-    const file = (await uploadResponse.json()) as { id?: string };
-    if (!file?.id) {
-      throw new Error('Google Drive API did not return a created document ID.');
-    }
+      if (!uploadResponse.ok) {
+        const errorText = await uploadResponse.text().catch(() => '');
+        throw new Error(
+          `Google Drive upload failed (${uploadResponse.status})${errorText ? `: ${errorText}` : '.'}`
+        );
+      }
 
-    const docUrl = `https://docs.google.com/document/d/${encodeURIComponent(file.id)}/edit`;
-    if (doOpenWindow) {
-      doOpenWindow(docUrl, '_blank', 'noopener,noreferrer');
-    }
+      const file = (await uploadResponse.json()) as { id?: string };
+      if (!file?.id) {
+        throw new Error('Google Drive API did not return a created document ID.');
+      }
 
-    return {
-      mode: 'drive_api',
-      fileId: file.id,
-      url: docUrl,
-      buttonLabel: 'Opened in Google Docs',
-    };
+      const docUrl = `https://docs.google.com/document/d/${encodeURIComponent(file.id)}/edit`;
+      navigateOrOpenTarget(docUrl, pendingTab, openWindowImpl);
+
+      return {
+        mode: 'drive_api',
+        fileId: file.id,
+        url: docUrl,
+        buttonLabel: 'Opened in Google Docs',
+      };
+    } catch (err) {
+      if (pendingTab && !pendingTab.closed) {
+        pendingTab.close();
+      }
+      throw err;
+    }
   }
 
-  // Path 2: Instant zero-auth fallback when no Google OAuth Client ID is set
+  // Path 3: Instant zero-auth clipboard fallback when neither Apps Script nor Client ID is set
   const clipboard =
     clipboardImpl || (typeof navigator !== 'undefined' ? navigator.clipboard : undefined);
   const ItemCtor =
@@ -494,9 +740,7 @@ export async function openNoteInGoogleDocs({
   }
 
   const fallbackUrl = 'https://docs.new';
-  if (doOpenWindow) {
-    doOpenWindow(fallbackUrl, '_blank', 'noopener,noreferrer');
-  }
+  navigateOrOpenTarget(fallbackUrl, null, openWindowImpl);
 
   return {
     mode: 'clipboard_fallback',

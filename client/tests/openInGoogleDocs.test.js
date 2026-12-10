@@ -183,3 +183,51 @@ test('openNoteInGoogleDocs falls back cleanly to clipboard.writeText if Clipboar
   assert.equal(openedWindows[0].url, 'https://docs.new');
 });
 
+test('openNoteInGoogleDocs creates pre-populated doc via Apps Script proxy when appsScriptUrl is configured', async () => {
+  const fetchCalls = [];
+  const openedWindows = [];
+
+  const result = await openNoteInGoogleDocs({
+    bookTitle: 'Inner Shadows',
+    chapterLabel: 'Chapter 7',
+    persona: 'olivia',
+    noteTitle: 'Gatehouse Reveal',
+    markdownContent: '## Scene Beats\n- Envoy reveals the seal',
+    appsScriptUrl: 'https://script.google.com/macros/s/abc123/exec',
+    clientId: '',
+    fetchImpl: async (url, init) => {
+      fetchCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'apps_doc_789',
+          url: 'https://docs.google.com/document/d/apps_doc_789/edit',
+        }),
+      };
+    },
+    openWindowImpl: (url, target, features) => {
+      openedWindows.push({ url, target, features });
+      return null;
+    },
+  });
+
+  assert.equal(result.mode, 'apps_script');
+  assert.equal(result.fileId, 'apps_doc_789');
+  assert.equal(result.buttonLabel, 'Opened in Google Docs');
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].url, '/api/workshop/export-google-doc');
+  const sentBody = JSON.parse(fetchCalls[0].init.body);
+  assert.equal(sentBody.appsScriptUrl, 'https://script.google.com/macros/s/abc123/exec');
+  assert.equal(sentBody.noteTitle, 'Gatehouse Reveal');
+  assert.match(sentBody.markdownContent, /Envoy reveals the seal/);
+  assert.deepEqual(openedWindows, [
+    {
+      url: 'https://docs.google.com/document/d/apps_doc_789/edit',
+      target: '_blank',
+      features: 'noopener,noreferrer',
+    },
+  ]);
+});
+
+

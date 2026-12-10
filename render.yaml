@@ -21,3 +21,5 @@ services:
         value: story_architect
       - key: GOOGLE_CLIENT_ID
         sync: false
+      - key: GOOGLE_APPS_SCRIPT_URL
+        sync: false

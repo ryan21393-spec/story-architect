@@ -1,14 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, FileText, Trash2, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, FileText, Trash2, X } from 'lucide-react';
 import {
+  GOOGLE_APPS_SCRIPT_CODE,
   getConfiguredGoogleClientId,
+  getStoredAppsScriptUrl,
   getStoredGoogleClientId,
+  setStoredAppsScriptUrl,
   setStoredGoogleClientId,
 } from '../utils/openInGoogleDocs.ts';
 
 export default function GoogleDocsConfigModal({ isOpen, onClose, onSaved }) {
+  const [appsScriptDraft, setAppsScriptDraft] = useState('');
   const [clientIdDraft, setClientIdDraft] = useState('');
+  const [scriptCopied, setScriptCopied] = useState(false);
   const [originCopied, setOriginCopied] = useState(false);
+  const [validationError, setValidationError] = useState('');
 
   const origin =
     typeof window !== 'undefined' && window.location?.origin
@@ -17,24 +23,50 @@ export default function GoogleDocsConfigModal({ isOpen, onClose, onSaved }) {
 
   useEffect(() => {
     if (!isOpen) return;
+    setAppsScriptDraft(getStoredAppsScriptUrl() || '');
     setClientIdDraft(getStoredGoogleClientId() || getConfiguredGoogleClientId() || '');
+    setScriptCopied(false);
     setOriginCopied(false);
+    setValidationError('');
   }, [isOpen]);
 
   if (!isOpen) return null;
 
   const handleSave = (event) => {
     event.preventDefault();
+    const cleanScriptUrl = appsScriptDraft.trim();
+    if (cleanScriptUrl && !cleanScriptUrl.startsWith('https://script.google.com/macros/')) {
+      setValidationError(
+        'Apps Script URL must start with https://script.google.com/macros/ (from Deploy → Web app).'
+      );
+      return;
+    }
+
+    setValidationError('');
+    setStoredAppsScriptUrl(cleanScriptUrl);
     setStoredGoogleClientId(clientIdDraft.trim());
-    onSaved?.(clientIdDraft.trim());
+    onSaved?.();
     onClose();
   };
 
   const handleClear = () => {
+    setStoredAppsScriptUrl('');
     setStoredGoogleClientId('');
+    setAppsScriptDraft('');
     setClientIdDraft('');
-    onSaved?.('');
+    setValidationError('');
+    onSaved?.();
     onClose();
+  };
+
+  const handleCopyScript = async () => {
+    try {
+      await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_CODE);
+      setScriptCopied(true);
+      setTimeout(() => setScriptCopied(false), 2500);
+    } catch {
+      // Ignore clipboard failures
+    }
   };
 
   const handleCopyOrigin = async () => {
@@ -57,15 +89,15 @@ export default function GoogleDocsConfigModal({ isOpen, onClose, onSaved }) {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-card workshop-modal-card">
+      <div className="modal-card workshop-modal-card" style={{ maxWidth: 680, maxHeight: '90vh', overflowY: 'auto' }}>
         <div className="modal-header">
           <div className="modal-title-group">
             <span className="workshop-modal-eyebrow">
               <FileText size={16} aria-hidden="true" />
-              Direct Google Docs Creation
+              Zero-Paste, 1-Click Google Docs
             </span>
             <h2 id="google-docs-config-title" className="modal-title">
-              Auto-Populate Google Docs
+              Auto-Populate Google Docs Setup
             </h2>
           </div>
           <button
@@ -80,57 +112,141 @@ export default function GoogleDocsConfigModal({ isOpen, onClose, onSaved }) {
 
         <form onSubmit={handleSave} className="workshop-modal-form">
           <div className="workshop-baseline-summary" role="note">
-            <strong>Why was docs.new empty?</strong> Google Docs blocks websites from pasting into{' '}
-            <code>docs.new</code> automatically, so zero-auth mode copies your formatted note to the
-            clipboard and requires pressing <strong>Ctrl+V</strong> (or <strong>Cmd+V</strong>).
-            <br />
-            <br />
-            To create a <strong>pre-populated Google Doc automatically</strong> in one click, paste a
-            Google OAuth Web Client ID below (or set <code>VITE_GOOGLE_CLIENT_ID</code> /{' '}
-            <code>GOOGLE_CLIENT_ID</code> in Render).
+            <strong>Why was docs.new empty?</strong> Browser security forbids external websites from
+            auto-pasting into <code>docs.new</code>. Connecting either option once lets him click{' '}
+            <strong>Open in Google Docs</strong> and open a{' '}
+            <strong>pre-populated Google Doc in 1 click</strong> with zero pasting or extra keys.
           </div>
 
-          <div className="form-field">
-            <span className="form-label">Authorized JavaScript Origin (add in Google Cloud)</span>
-            <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-              <code
-                style={{
-                  flex: 1,
-                  padding: '10px 12px',
-                  background: '#f5f5f4',
-                  border: '1.5px solid #a8a29e',
-                  borderRadius: 8,
-                  fontSize: '0.88rem',
-                  wordBreak: 'break-all',
-                }}
-              >
-                {origin}
-              </code>
+          {/* Option A: Recommended 60-second Apps Script Web App */}
+          <div
+            style={{
+              padding: 16,
+              borderRadius: 10,
+              border: '2px solid #047857',
+              background: '#f0fdfa',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+          >
+            <strong style={{ color: '#064e3b', fontSize: '1rem' }}>
+              Option A (Recommended — Fastest, No Sign-In Popups): Google Apps Script
+            </strong>
+            <ol style={{ margin: 0, paddingLeft: 20, color: '#134e4a', fontSize: '0.92rem', lineHeight: 1.55 }}>
+              <li>
+                Open{' '}
+                <a
+                  href="https://script.new"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ fontWeight: 700, color: '#065f46', textDecoration: 'underline' }}
+                >
+                  script.new <ExternalLink size={13} style={{ display: 'inline' }} />
+                </a>{' '}
+                in his Google account, delete the starter code, and paste the script below.
+              </li>
+              <li>
+                Click <strong>Deploy → New deployment → Select type: Web app</strong>.
+              </li>
+              <li>
+                Set <strong>Execute as: Me</strong> and <strong>Who has access: Anyone</strong>,
+                click <strong>Deploy</strong>, approve once, and paste the{' '}
+                <code>/exec</code> Web App URL below.
+              </li>
+            </ol>
+
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
               <button
                 type="button"
-                className="btn btn-secondary workshop-action-btn"
-                onClick={handleCopyOrigin}
+                id="copy-apps-script-code-btn"
+                className="btn btn-primary workshop-action-btn"
+                onClick={handleCopyScript}
               >
-                {originCopied ? <Check size={16} /> : <Copy size={16} />}
-                <span>{originCopied ? 'Copied Origin' : 'Copy Origin'}</span>
+                {scriptCopied ? <Check size={18} /> : <Copy size={18} />}
+                <span>{scriptCopied ? 'Copied Apps Script Code!' : 'Copy Google Apps Script Code'}</span>
               </button>
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="google-apps-script-url-input" className="form-label">
+                Google Apps Script Web App URL (ends with /exec)
+              </label>
+              <input
+                id="google-apps-script-url-input"
+                type="url"
+                className="form-input workshop-input"
+                value={appsScriptDraft}
+                onChange={(e) => {
+                  setAppsScriptDraft(e.target.value);
+                  setValidationError('');
+                }}
+                placeholder="https://script.google.com/macros/s/.../exec"
+              />
             </div>
           </div>
 
-          <div className="form-field">
-            <label htmlFor="google-oauth-client-id-input" className="form-label">
-              Google OAuth 2.0 Web Client ID
-            </label>
-            <input
-              id="google-oauth-client-id-input"
-              type="text"
-              className="form-input workshop-input"
-              value={clientIdDraft}
-              onChange={(e) => setClientIdDraft(e.target.value)}
-              placeholder="1234567890-abcdefg.apps.googleusercontent.com"
-              autoFocus
-            />
-          </div>
+          {/* Option B: Google OAuth Web Client ID */}
+          <details
+            style={{
+              padding: 14,
+              borderRadius: 10,
+              border: '1.5px solid #a8a29e',
+              background: '#faf7f2',
+            }}
+          >
+            <summary style={{ fontWeight: 700, cursor: 'pointer', color: '#1f1b18' }}>
+              Option B (Advanced): Google Cloud OAuth Web Client ID
+            </summary>
+            <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="form-field">
+                <span className="form-label">Authorized JavaScript Origin (add in Google Cloud)</span>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <code
+                    style={{
+                      flex: 1,
+                      padding: '10px 12px',
+                      background: '#ffffff',
+                      border: '1.5px solid #a8a29e',
+                      borderRadius: 8,
+                      fontSize: '0.88rem',
+                      wordBreak: 'break-all',
+                    }}
+                  >
+                    {origin}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn btn-secondary workshop-action-btn"
+                    onClick={handleCopyOrigin}
+                  >
+                    {originCopied ? <Check size={16} /> : <Copy size={16} />}
+                    <span>{originCopied ? 'Copied Origin' : 'Copy Origin'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="google-oauth-client-id-input" className="form-label">
+                  Google OAuth 2.0 Web Client ID
+                </label>
+                <input
+                  id="google-oauth-client-id-input"
+                  type="text"
+                  className="form-input workshop-input"
+                  value={clientIdDraft}
+                  onChange={(e) => setClientIdDraft(e.target.value)}
+                  placeholder="1234567890-abcdefg.apps.googleusercontent.com"
+                />
+              </div>
+            </div>
+          </details>
+
+          {validationError && (
+            <div className="workshop-error-banner" role="alert">
+              {validationError}
+            </div>
+          )}
 
           <div className="modal-actions workshop-modal-actions" style={{ justifyContent: 'space-between' }}>
             <button
@@ -139,7 +255,7 @@ export default function GoogleDocsConfigModal({ isOpen, onClose, onSaved }) {
               onClick={handleClear}
             >
               <Trash2 size={16} />
-              <span>Use Clipboard Fallback</span>
+              <span>Reset to Clipboard Fallback</span>
             </button>
 
             <div style={{ display: 'flex', gap: 10 }}>
@@ -156,7 +272,7 @@ export default function GoogleDocsConfigModal({ isOpen, onClose, onSaved }) {
                 className="btn btn-primary workshop-action-btn"
               >
                 <Check size={18} />
-                <span>Save Client ID</span>
+                <span>Save Auto-Fill Settings</span>
               </button>
             </div>
           </div>

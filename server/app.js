@@ -37,16 +37,19 @@ export function createApp({
 
   // Health & environment diagnostics
   app.get('/api/health', (_req, res) => {
+    const hasAppsScript = Boolean(config.googleAppsScriptUrl);
+    const hasGoogleClientId = Boolean(config.googleClientId);
     res.json({
       status: 'ok',
       environment: config.nodeEnv,
       schema: config.supabaseSchema,
       bucket: config.supabaseBucketName,
       googleClientId: config.googleClientId || '',
+      googleAppsScriptConfigured: hasAppsScript,
       configured: {
         supabase: supabaseService.configured,
         gemini: geminiService.configured,
-        googleDocs: Boolean(config.googleClientId),
+        googleDocs: hasAppsScript || hasGoogleClientId,
       },
       missingEnvVars: config.missingEnvVars,
     });
@@ -54,7 +57,7 @@ export function createApp({
 
   app.use('/api/books', createBooksRouter({ supabaseService }));
   app.use('/api/analyze-chapter', createAnalysisRouter({ supabaseService, geminiService }));
-  app.use('/api/workshop', createWorkshopRouter({ supabaseService, geminiService }));
+  app.use('/api/workshop', createWorkshopRouter({ supabaseService, geminiService, config }));
   app.use('/api', createImagesRouter({ supabaseService, geminiService }));
 
   // Return JSON 404 for unknown API paths

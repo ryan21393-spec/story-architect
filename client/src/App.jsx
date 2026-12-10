@@ -18,7 +18,8 @@ import ForkWhatIfModal from './components/ForkWhatIfModal.jsx';
 import WorkshopArchitectDrawer from './components/WorkshopArchitectDrawer.jsx';
 import GoogleDocsConfigModal from './components/GoogleDocsConfigModal.jsx';
 import {
-  getConfiguredGoogleClientId,
+  hasDirectGoogleDocsIntegration,
+  setRuntimeAppsScriptConfigured,
   setRuntimeGoogleClientId,
 } from './utils/openInGoogleDocs.ts';
 import { BookshelfView } from './views/BookshelfView.jsx';
@@ -42,7 +43,7 @@ export default function App() {
   const [showManageChaptersModal, setShowManageChaptersModal] = useState(false);
   const [showGoogleDocsConfigModal, setShowGoogleDocsConfigModal] = useState(false);
   const [googleDocsConfigured, setGoogleDocsConfigured] = useState(() =>
-    Boolean(getConfiguredGoogleClientId())
+    hasDirectGoogleDocsIntegration()
   );
 
   // Active book state
@@ -82,10 +83,9 @@ export default function App() {
       ]);
       if (healthRes) {
         setHealth(healthRes);
-        if (healthRes.googleClientId) {
-          setRuntimeGoogleClientId(healthRes.googleClientId);
-        }
-        setGoogleDocsConfigured(Boolean(getConfiguredGoogleClientId()));
+        setRuntimeGoogleClientId(healthRes.googleClientId || '');
+        setRuntimeAppsScriptConfigured(Boolean(healthRes.googleAppsScriptConfigured));
+        setGoogleDocsConfigured(hasDirectGoogleDocsIntegration());
       }
       if (booksRes?.__error) {
         setBooks([]);
@@ -863,7 +863,7 @@ export default function App() {
       <GoogleDocsConfigModal
         isOpen={showGoogleDocsConfigModal}
         onClose={() => setShowGoogleDocsConfigModal(false)}
-        onSaved={() => setGoogleDocsConfigured(Boolean(getConfiguredGoogleClientId()))}
+        onSaved={() => setGoogleDocsConfigured(hasDirectGoogleDocsIntegration())}
       />
 
       {forkModalChapter && activeBook && (
