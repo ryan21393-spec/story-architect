@@ -1,6 +1,10 @@
 import { Router } from 'express';
 import { fetchAllRows, formatSupabaseError } from '../services/supabase.js';
-import { DEFAULT_ROLLING_STATE, sanitizeRollingState } from '../services/rollingState.js';
+import {
+  buildRollingStateFromChapters,
+  DEFAULT_ROLLING_STATE,
+  sanitizeRollingState,
+} from '../services/rollingState.js';
 
 export function createBooksRouter({ supabaseService }) {
   const router = Router();
@@ -12,7 +16,7 @@ export function createBooksRouter({ supabaseService }) {
 
       const { data: books, error: booksError } = await db
         .from('books')
-        .select('id, title, author, rolling_state, created_at')
+        .select('id, title, author, mode, parent_book_id, fork_chapter_number, rolling_state, created_at')
         .order('created_at', { ascending: false });
 
       if (booksError) {
@@ -88,6 +92,7 @@ export function createBooksRouter({ supabaseService }) {
         };
         return {
           ...book,
+          mode: book.mode || 'archive',
           rolling_state: sanitizeRollingState(book.rolling_state),
           stats: {
             totalChapters: cStats.total,
@@ -111,7 +116,7 @@ export function createBooksRouter({ supabaseService }) {
   router.post('/', async (req, res, next) => {
     try {
       const db = supabaseService.requireClient();
-      const { title, author = '', chapters } = req.body || {};
+      const { title, author = '', chapters, mode = 'archive' } = req.body || {};
 
       if (!title || typeof title !== 'string' || !title.trim()) {
         return res.status(400).json({ error: 'Book title is required.' });
@@ -133,11 +138,14 @@ export function createBooksRouter({ supabaseService }) {
         return res.status(400).json({ error: 'Chapters cannot all be empty.' });
       }
 
+      const bookMode = mode === 'workshop' ? 'workshop' : 'archive';
+
       const { data: book, error: bookError } = await db
         .from('books')
         .insert({
           title: title.trim(),
           author: String(author || '').trim() || null,
+          mode: bookMode,
           rolling_state: DEFAULT_ROLLING_STATE,
         })
         .select('*')
@@ -174,11 +182,13 @@ export function createBooksRouter({ supabaseService }) {
       res.status(201).json({
         book: {
           ...book,
+          mode: book.mode || bookMode,
           rolling_state: sanitizeRollingState(book.rolling_state),
         },
         chapters: insertedChapters || [],
         entities: [],
         plotGridCells: [],
+        workshopNotes: [],
       });
     } catch (err) {
       next(err);
@@ -211,6 +221,7 @@ export function createBooksRouter({ supabaseService }) {
         { data: chapters, error: chapErr },
         { data: entities, error: entErr },
         { data: plotGridCells, error: gridErr },
+        { data: workshopNotes, error: notesErr },
       ] = await Promise.all([
         fetchAllRows(() =>
           db
@@ -236,6 +247,14 @@ export function createBooksRouter({ supabaseService }) {
             .order('chapter_number', { ascending: true })
             .order('id', { ascending: true })
         ),
+        fetchAllRows(() =>
+          db
+            .from('workshop_notes')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true })
+        ),
       ]);
 
       if (chapErr || entErr || gridErr) {
@@ -243,22 +262,29 @@ export function createBooksRouter({ supabaseService }) {
           error: formatSupabaseError(chapErr || entErr || gridErr, supabaseService.schema),
         });
       }
+      if (notesErr && notesErr.code !== '42P01') {
+        return res.status(500).json({
+          error: formatSupabaseError(notesErr, supabaseService.schema),
+        });
+      }
 
       res.json({
         book: {
           ...book,
+          mode: book.mode || 'archive',
           rolling_state: sanitizeRollingState(book.rolling_state),
         },
         chapters: chapters || [],
         entities: entities || [],
         plotGridCells: plotGridCells || [],
+        workshopNotes: workshopNotes || [],
       });
     } catch (err) {
       next(err);
     }
   });
 
-  // PATCH /api/books/:bookId — Update book title, author, or add a Plot Grid subplot column
+  // PATCH /api/books/:bookId — Update book title, author, mode, or add a Plot Grid subplot column
   router.patch('/:bookId', async (req, res, next) => {
     try {
       const db = supabaseService.requireClient();
@@ -271,13 +297,21 @@ export function createBooksRouter({ supabaseService }) {
       if (typeof req.body?.author === 'string') {
         updates.author = req.body.author.trim() || null;
       }
+      if (req.body?.mode !== undefined) {
+        if (req.body.mode !== 'archive' && req.body.mode !== 'workshop') {
+          return res.status(400).json({
+            error: 'Book mode must be either "archive" or "workshop".',
+          });
+        }
+        updates.mode = req.body.mode;
+      }
 
       const addSubplotColumn =
         typeof req.body?.addSubplotColumn === 'string' ? req.body.addSubplotColumn.trim() : '';
 
       if (!addSubplotColumn && Object.keys(updates).length === 0) {
         return res.status(400).json({
-          error: 'Provide a valid title, author, or subplot column to update.',
+          error: 'Provide a valid title, author, mode, or subplot column to update.',
         });
       }
 
@@ -319,8 +353,285 @@ export function createBooksRouter({ supabaseService }) {
       res.json({
         book: {
           ...book,
+          mode: book.mode || 'archive',
           rolling_state: sanitizeRollingState(book.rolling_state),
         },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // POST /api/books/:bookId/fork — Branch a What-If Workshop book from Chapter X
+  router.post('/:bookId/fork', async (req, res, next) => {
+    try {
+      const db = supabaseService.requireClient();
+      const { bookId } = req.params;
+      const forkChapterNumber = Number.parseInt(req.body?.forkChapterNumber, 10);
+      const whatIfPremise = String(req.body?.whatIfPremise || '').trim();
+      const customTitle = String(req.body?.title || '').trim();
+
+      if (!Number.isFinite(forkChapterNumber) || forkChapterNumber < 1) {
+        return res.status(400).json({
+          error: 'forkChapterNumber must be a positive integer (>= 1).',
+        });
+      }
+      if (!whatIfPremise) {
+        return res.status(400).json({
+          error: 'whatIfPremise is required when creating a What-If branch.',
+        });
+      }
+
+      const { data: sourceBook, error: bookErr } = await db
+        .from('books')
+        .select('*')
+        .eq('id', bookId)
+        .single();
+
+      if (bookErr || !sourceBook) {
+        return res.status(404).json({
+          error: bookErr ? formatSupabaseError(bookErr, supabaseService.schema) : 'Source book not found.',
+        });
+      }
+
+      const [
+        { data: sourceChapters, error: chapErr },
+        { data: sourceEntities, error: entErr },
+        { data: sourceGridCells, error: gridErr },
+      ] = await Promise.all([
+        fetchAllRows(() =>
+          db
+            .from('chapters')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('chapter_number', { ascending: true })
+            .order('id', { ascending: true })
+        ),
+        fetchAllRows(() =>
+          db
+            .from('entities')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('first_chapter_number', { ascending: true })
+            .order('id', { ascending: true })
+        ),
+        fetchAllRows(() =>
+          db
+            .from('plot_grid_cells')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('chapter_number', { ascending: true })
+            .order('id', { ascending: true })
+        ),
+      ]);
+
+      if (chapErr || entErr || gridErr) {
+        return res.status(500).json({
+          error: formatSupabaseError(chapErr || entErr || gridErr, supabaseService.schema),
+        });
+      }
+
+      const baselineChapters = (sourceChapters || []).filter(
+        (ch) => Number(ch.chapter_number) < forkChapterNumber
+      );
+      const baselineCompleted = baselineChapters.filter(
+        (ch) => ch.status === 'completed' && ch.analysis_json
+      );
+      const baselineRollingState = buildRollingStateFromChapters(baselineCompleted);
+
+      const branchedTitle =
+        customTitle || `${sourceBook.title} — What-If (Ch. ${forkChapterNumber})`;
+
+      const { data: forkedBook, error: forkCreateErr } = await db
+        .from('books')
+        .insert({
+          title: branchedTitle,
+          author: sourceBook.author || null,
+          mode: 'workshop',
+          parent_book_id: sourceBook.id,
+          fork_chapter_number: forkChapterNumber,
+          rolling_state: baselineRollingState,
+        })
+        .select('*')
+        .single();
+
+      if (forkCreateErr || !forkedBook) {
+        return res.status(500).json({
+          error: formatSupabaseError(forkCreateErr, supabaseService.schema),
+        });
+      }
+
+      let copiedChapters = [];
+      if (baselineChapters.length > 0) {
+        const chapterClones = baselineChapters.map((ch) => ({
+          book_id: forkedBook.id,
+          chapter_number: ch.chapter_number,
+          title: ch.title,
+          raw_text: ch.raw_text,
+          analysis_json: ch.analysis_json || null,
+          status: ch.status || 'pending',
+        }));
+        const { data: insChaps, error: insChapsErr } = await db
+          .from('chapters')
+          .insert(chapterClones)
+          .select('*')
+          .order('chapter_number', { ascending: true });
+        if (insChapsErr) {
+          await db.from('books').delete().eq('id', forkedBook.id);
+          return res.status(500).json({
+            error: formatSupabaseError(insChapsErr, supabaseService.schema),
+          });
+        }
+        copiedChapters = insChaps || [];
+      }
+
+      const filterNumericKeyObjBeforeFork = (obj) => {
+        if (!obj || typeof obj !== 'object') return obj;
+        const next = {};
+        for (const [key, val] of Object.entries(obj)) {
+          const n = Number.parseInt(key, 10);
+          if (!Number.isFinite(n) || n < forkChapterNumber) {
+            next[key] = val;
+          }
+        }
+        return next;
+      };
+
+      const baselineEntities = (sourceEntities || []).filter((ent) => {
+        const anchor = Number(ent.metadata_json?.chapterNumber ?? ent.first_chapter_number);
+        return Number.isFinite(anchor) && anchor < forkChapterNumber;
+      });
+
+      let copiedEntities = [];
+      if (baselineEntities.length > 0) {
+        const entityClones = baselineEntities.map((ent) => {
+          const meta =
+            ent.metadata_json && typeof ent.metadata_json === 'object' ? { ...ent.metadata_json } : {};
+          if (Array.isArray(meta.appearances)) {
+            meta.appearances = meta.appearances.filter((n) => Number(n) < forkChapterNumber);
+          }
+          if (meta.chapterSynopses) {
+            meta.chapterSynopses = filterNumericKeyObjBeforeFork(meta.chapterSynopses);
+          }
+          if (meta.chapterNotes) {
+            meta.chapterNotes = filterNumericKeyObjBeforeFork(meta.chapterNotes);
+          }
+          if (Array.isArray(meta.additionalNames)) {
+            meta.additionalNames = meta.additionalNames.filter(
+              (a) =>
+                Number.isFinite(Number(a?.firstChapterNumber)) &&
+                Number(a.firstChapterNumber) < forkChapterNumber
+            );
+          }
+          if (meta.traitFirstChapters && typeof meta.traitFirstChapters === 'object') {
+            const scopedTraits = {};
+            for (const [tKey, tCh] of Object.entries(meta.traitFirstChapters)) {
+              if (Number(tCh) < forkChapterNumber) {
+                scopedTraits[tKey] = Number(tCh);
+              }
+            }
+            meta.traitFirstChapters = scopedTraits;
+            if (Array.isArray(meta.traits)) {
+              meta.traits = meta.traits.filter((t) => {
+                const k = String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
+                return scopedTraits[k] !== undefined || Number(ent.first_chapter_number) < forkChapterNumber;
+              });
+            }
+          }
+          return {
+            book_id: forkedBook.id,
+            first_chapter_number: ent.first_chapter_number,
+            entity_type: ent.entity_type,
+            name: ent.name,
+            metadata_json: meta,
+            visual_prompt: ent.visual_prompt || null,
+            image_url: ent.image_url || null,
+            is_custom_image: Boolean(ent.is_custom_image),
+          };
+        });
+
+        const { data: insEnts, error: insEntsErr } = await db
+          .from('entities')
+          .insert(entityClones)
+          .select('*')
+          .order('first_chapter_number', { ascending: true });
+        if (insEntsErr) {
+          await db.from('books').delete().eq('id', forkedBook.id);
+          return res.status(500).json({
+            error: formatSupabaseError(insEntsErr, supabaseService.schema),
+          });
+        }
+        copiedEntities = insEnts || [];
+      }
+
+      const baselineCells = (sourceGridCells || []).filter(
+        (c) => Number(c.chapter_number) < forkChapterNumber
+      );
+      let copiedCells = [];
+      if (baselineCells.length > 0) {
+        const cellClones = baselineCells.map((c) => ({
+          book_id: forkedBook.id,
+          chapter_number: c.chapter_number,
+          plot_column_name: c.plot_column_name,
+          is_main_plot: Boolean(c.is_main_plot),
+          summary: c.summary,
+        }));
+        const { data: insCells, error: insCellsErr } = await db
+          .from('plot_grid_cells')
+          .insert(cellClones)
+          .select('*')
+          .order('chapter_number', { ascending: true });
+        if (insCellsErr) {
+          await db.from('books').delete().eq('id', forkedBook.id);
+          return res.status(500).json({
+            error: formatSupabaseError(insCellsErr, supabaseService.schema),
+          });
+        }
+        copiedCells = insCells || [];
+      }
+
+      const { data: initialNote, error: noteErr } = await db
+        .from('workshop_notes')
+        .insert({
+          book_id: forkedBook.id,
+          chapter_id: null,
+          persona: 'olivia',
+          action_type: 'what_if_branch',
+          title: `What-If Divergence at Chapter ${forkChapterNumber}`,
+          input_payload: {
+            forkChapterNumber,
+            whatIfPremise,
+            sourceBookId: sourceBook.id,
+            sourceBookTitle: sourceBook.title,
+          },
+          output_markdown: [
+            `## What-If Branch: Chapter ${forkChapterNumber}`,
+            '',
+            `**Branched From:** ${sourceBook.title} (Chapters 1–${Math.max(0, forkChapterNumber - 1)} preserved as baseline history)`,
+            '',
+            `**Divergence Premise:** ${whatIfPremise}`,
+          ].join('\n'),
+        })
+        .select('*')
+        .single();
+
+      if (noteErr) {
+        await db.from('books').delete().eq('id', forkedBook.id);
+        return res.status(500).json({
+          error: formatSupabaseError(noteErr, supabaseService.schema),
+        });
+      }
+
+      res.status(201).json({
+        book: {
+          ...forkedBook,
+          mode: 'workshop',
+          rolling_state: baselineRollingState,
+        },
+        chapters: copiedChapters,
+        entities: copiedEntities,
+        plotGridCells: copiedCells,
+        workshopNotes: initialNote ? [initialNote] : [],
       });
     } catch (err) {
       next(err);

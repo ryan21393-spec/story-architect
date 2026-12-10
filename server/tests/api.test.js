@@ -15,6 +15,7 @@ function createMockSupabaseService() {
     chapters: [],
     entities: [],
     plot_grid_cells: [],
+    workshop_notes: [],
   };
   const uploadedAssets = [];
 
@@ -164,6 +165,7 @@ function createMockSupabaseService() {
               tables.chapters = tables.chapters.filter((c) => !ids.has(c.book_id));
               tables.entities = tables.entities.filter((e) => !ids.has(e.book_id));
               tables.plot_grid_cells = tables.plot_grid_cells.filter((p) => !ids.has(p.book_id));
+              tables.workshop_notes = tables.workshop_notes.filter((n) => !ids.has(n.book_id));
             }
             resultData = removed;
           } else {
@@ -311,6 +313,57 @@ function createMockGeminiService() {
         hasActivity: false,
         summary: '',
         rationale: `Nothing related to "${plotColumnName}" occurred in Chapter ${chapterNumber}.`,
+      };
+    },
+    workshopCalls: [],
+    async generateWorkshopArchitecture(params) {
+      this.workshopCalls.push(params);
+      if (params.persona === 'chuck') {
+        const winnerName = params.winnerCharacter?.name || 'Hero';
+        const opponentName = params.opponentCharacter?.name || 'Challenger';
+        return {
+          markdown: [
+            `### 1. Book Coaching`,
+            `Anchor ${winnerName} vs ${opponentName} in emotional stakes.`,
+            ``,
+            `### 2. Special powers`,
+            `- **Opponent Power 1:** Derived from ${params.opponentCustomPowers || 'lore'}`,
+            `- **Opponent Power 2:** Kinetic shockwave`,
+            `- **Opponent Power 3:** Shadow step`,
+            `- **Opponent Power 4:** Iron ward`,
+            `- **Opponent Power 5:** Tempest strike`,
+            `- **Opponent Power 6:** Void echo`,
+            ``,
+            `### 3. Sensory Research`,
+            `Salt spray, ozone, and splintering timber.`,
+            ``,
+            `### 4. Deep Interiority`,
+            `- Internal Monologue: Calculating the opening.`,
+            `- Emotional Shift: Tense vigilance to grim resolve.`,
+            `- Physicality: White knuckles, ragged breath, copper taste.`,
+            ``,
+            `### 5. Battle beats`,
+            `1. Opening feint`,
+          ].join('\n'),
+        };
+      }
+      return {
+        markdown: [
+          `### 1. Book Coaching`,
+          `This ${params.actionType} scene shifts the power dynamic in ${params.bookTitle}.`,
+          ``,
+          `### 2. Scene Beats`,
+          `- Establish the immediate threat.`,
+          `- Escalate the stakes.`,
+          ``,
+          `### 3. Sensory Research`,
+          `Cold stone, wet wool, and distant bell tolling.`,
+          ``,
+          `### 4. Deep Interiority`,
+          `- Internal Monologue: Doubting the envoy's motive.`,
+          `- Emotional Shift: Guarded skepticism to decisive resolve.`,
+          `- Physicality: Tight jaw, steady posture.`,
+        ].join('\n'),
       };
     },
     async generateImage() {
@@ -915,6 +968,192 @@ test('POST /api/books/:bookId/chapters with position="front" prepends chapters a
     assert.ok(ch1Analyzed.entities.some((e) => e.entity_type === 'setting' && e.name === 'Chapter 3 Setting'));
   });
 });
+
+test('Workshop Mode: mode toggle, What-If branching from chapter, Olivia/Chuck generation, and workshop_notes CRUD', async () => {
+  const mockSupabase = createMockSupabaseService();
+  const mockGemini = createMockGeminiService();
+  const app = createApp({
+    config: {
+      nodeEnv: 'test',
+      supabaseSchema: 'story_architect',
+      supabaseBucketName: 'story-assets',
+      missingEnvVars: [],
+    },
+    supabaseService: mockSupabase,
+    geminiService: mockGemini,
+  });
+
+  await withServer(app, async (baseUrl) => {
+    // 1. Create a 2-chapter source book (defaults to archive mode) and analyze both chapters
+    const createRes = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Inner Shadows',
+        author: 'A. Writer',
+        chapters: [
+          { chapterNumber: 1, title: 'Chapter 1: The Harbour Watch', raw_text: 'Chapter 1 text.' },
+          { chapterNumber: 2, title: 'Chapter 2: The Ambush', raw_text: 'Chapter 2 text.' },
+        ],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    const sourceBookId = created.book.id;
+    assert.equal(created.book.mode, 'archive');
+
+    for (const ch of created.chapters) {
+      const analyzeRes = await fetch(`${baseUrl}/api/analyze-chapter`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bookId: sourceBookId, chapterId: ch.id }),
+      });
+      assert.equal(analyzeRes.status, 200);
+    }
+
+    // 2. Toggle source book mode to workshop and reject invalid modes
+    const badModeRes = await fetch(`${baseUrl}/api/books/${sourceBookId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'sandbox' }),
+    });
+    assert.equal(badModeRes.status, 400);
+
+    const workshopModeRes = await fetch(`${baseUrl}/api/books/${sourceBookId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'workshop' }),
+    });
+    assert.equal(workshopModeRes.status, 200);
+    const toggled = await workshopModeRes.json();
+    assert.equal(toggled.book.mode, 'workshop');
+
+    // Toggle back to archive so canonical book remains archive
+    const archiveModeRes = await fetch(`${baseUrl}/api/books/${sourceBookId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'archive' }),
+    });
+    assert.equal(archiveModeRes.status, 200);
+    assert.equal((await archiveModeRes.json()).book.mode, 'archive');
+
+    // 3. Fork What-If branch from Chapter 2 (preserves Chapter 1 baseline only, creates initial workshop_note)
+    const forkRes = await fetch(`${baseUrl}/api/books/${sourceBookId}/fork`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        forkChapterNumber: 2,
+        title: 'Inner Shadows — What-If (No Ambush)',
+        whatIfPremise: 'What if Clara intercepted the coded lantern before the ambush?',
+      }),
+    });
+    assert.equal(forkRes.status, 201);
+    const forked = await forkRes.json();
+    assert.equal(forked.book.mode, 'workshop');
+    assert.equal(forked.book.parent_book_id, sourceBookId);
+    assert.equal(forked.book.fork_chapter_number, 2);
+    assert.equal(forked.chapters.length, 1);
+    assert.equal(forked.chapters[0].chapter_number, 1);
+    assert.equal(forked.workshopNotes.length, 1);
+    assert.equal(forked.workshopNotes[0].action_type, 'what_if_branch');
+    assert.match(forked.workshopNotes[0].output_markdown, /intercepted the coded lantern/);
+
+    const forkedBookId = forked.book.id;
+    const claraEntity = forked.entities.find((e) => e.entity_type === 'character');
+    assert.ok(claraEntity);
+
+    // 4. Generate Workshop outline with Olivia (obeying rolling state consistency)
+    const oliviaRes = await fetch(`${baseUrl}/api/workshop/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bookId: forkedBookId,
+        chapterId: forked.chapters[0].id,
+        persona: 'olivia',
+        actionType: 'outline',
+        userPrompt: 'Develop the dawn interrogation scene after Clara intercepts the signal.',
+      }),
+    });
+    assert.equal(oliviaRes.status, 200);
+    const oliviaData = await oliviaRes.json();
+    assert.equal(oliviaData.persona, 'olivia');
+    assert.match(oliviaData.outputMarkdown, /Book Coaching/);
+    assert.ok(mockGemini.workshopCalls[0].rollingState.seenCharacters.length >= 1);
+
+    // 5. Generate Fight choreography with Chuck using Winner & Opponent + custom powers
+    const chuckRes = await fetch(`${baseUrl}/api/workshop/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bookId: forkedBookId,
+        chapterId: forked.chapters[0].id,
+        persona: 'chuck',
+        actionType: 'outline',
+        winnerCharacterId: claraEntity.id,
+        opponentCharacterId: claraEntity.id,
+        opponentCustomPowers: 'Stormcaller sigil and brass grappling hook',
+        userPrompt: 'Duel on the wet lighthouse catwalk during gale-force winds.',
+      }),
+    });
+    assert.equal(chuckRes.status, 200);
+    const chuckData = await chuckRes.json();
+    assert.equal(chuckData.persona, 'chuck');
+    assert.match(chuckData.outputMarkdown, /Special powers/);
+    assert.match(chuckData.outputMarkdown, /Stormcaller sigil/);
+    assert.equal(mockGemini.workshopCalls[1].winnerCharacter.id, claraEntity.id);
+
+    // 6. Workshop Notes CRUD (Create -> List -> Patch -> Delete -> Verify GET book)
+    const saveNoteRes = await fetch(`${baseUrl}/api/workshop/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bookId: forkedBookId,
+        chapterId: forked.chapters[0].id,
+        persona: 'chuck',
+        actionType: 'outline',
+        title: 'Lighthouse Catwalk Duel',
+        inputPayload: { userPrompt: 'Duel on the catwalk' },
+        outputMarkdown: chuckData.outputMarkdown,
+      }),
+    });
+    assert.equal(saveNoteRes.status, 201);
+    const savedNote = (await saveNoteRes.json()).note;
+
+    const listRes = await fetch(`${baseUrl}/api/workshop/notes?bookId=${forkedBookId}`);
+    assert.equal(listRes.status, 200);
+    assert.equal((await listRes.json()).notes.length, 2);
+
+    const patchNoteRes = await fetch(`${baseUrl}/api/workshop/notes/${savedNote.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Lighthouse Catwalk Duel (Revised)',
+        outputMarkdown: `${chuckData.outputMarkdown}\n\n- Added storm surge finish`,
+      }),
+    });
+    assert.equal(patchNoteRes.status, 200);
+    assert.equal((await patchNoteRes.json()).note.title, 'Lighthouse Catwalk Duel (Revised)');
+
+    const deleteNoteRes = await fetch(`${baseUrl}/api/workshop/notes/${savedNote.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(deleteNoteRes.status, 200);
+    assert.equal((await deleteNoteRes.json()).deleted, true);
+
+    const bookDetailRes = await fetch(`${baseUrl}/api/books/${forkedBookId}`);
+    assert.equal(bookDetailRes.status, 200);
+    const bookDetail = await bookDetailRes.json();
+    assert.equal(bookDetail.workshopNotes.length, 1);
+
+    // Source canonical book still retains both chapters completely untouched
+    const sourceDetailRes = await fetch(`${baseUrl}/api/books/${sourceBookId}`);
+    assert.equal(sourceDetailRes.status, 200);
+    const sourceDetail = await sourceDetailRes.json();
+    assert.equal(sourceDetail.chapters.length, 2);
+    assert.equal(sourceDetail.workshopNotes.length, 0);
+  });
+});
+
 
 
 

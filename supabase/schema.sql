@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS story_architect.books (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   title text NOT NULL,
   author text,
+  mode text NOT NULL DEFAULT 'archive' CHECK (mode IN ('archive', 'workshop')),
+  parent_book_id uuid NULL REFERENCES story_architect.books(id) ON DELETE SET NULL,
+  fork_chapter_number integer NULL,
   rolling_state jsonb NOT NULL DEFAULT '{
     "seenCharacters": [],
     "runningThemes": [],
@@ -64,7 +67,23 @@ CREATE TABLE IF NOT EXISTS story_architect.plot_grid_cells (
   summary text NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS story_architect.workshop_notes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  book_id uuid NOT NULL REFERENCES story_architect.books(id) ON DELETE CASCADE,
+  chapter_id uuid NULL REFERENCES story_architect.chapters(id) ON DELETE SET NULL,
+  persona text NOT NULL CHECK (persona IN ('olivia', 'chuck')),
+  action_type text NOT NULL CHECK (action_type IN ('outline', 'draft_intake', 'heavy_editing', 'what_if_branch')),
+  title text NOT NULL,
+  input_payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+  output_markdown text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- 4. Indexes & Uniqueness Constraints
+CREATE INDEX IF NOT EXISTS idx_story_architect_books_parent
+  ON story_architect.books (parent_book_id);
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_story_architect_chapters_book_num
   ON story_architect.chapters (book_id, chapter_number);
 
@@ -82,6 +101,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_story_architect_plot_grid_unique
 
 CREATE INDEX IF NOT EXISTS idx_story_architect_plot_grid_book
   ON story_architect.plot_grid_cells (book_id, chapter_number);
+
+CREATE INDEX IF NOT EXISTS idx_story_architect_workshop_notes_book
+  ON story_architect.workshop_notes (book_id, chapter_id, created_at DESC);
 
 -- 5. Table, Sequence & Routine Grants + Default Privileges
 GRANT ALL ON ALL TABLES IN SCHEMA story_architect TO anon, authenticated, service_role;

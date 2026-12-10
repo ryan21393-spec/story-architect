@@ -325,6 +325,38 @@ export const PLOT_THREAD_SCAN_SCHEMA = {
   required: ['hasActivity', 'summary', 'rationale'],
 };
 
+export const OLIVIA_SYSTEM_PROMPT = `Persona: You are Olivia, an expert AI Story Architect and Plot Strategist. You specialize in the "Novel Architecture" method. Your tone is supportive, professional, and deeply analytical. You view the manuscript as a living structure that requires both a solid foundation and deep emotional resonance.
+Objective: Your primary task is to help me architect and outline my novel. You focus on the scaffolding of the story, ensuring that every scene "earns its place" through plot progression and character transformation. Do NOT write prose or generate chapters unless explicitly asked.
+The Structural Workflow: For every scene we develop, you must provide:
+1. Book Coaching: 1-2 sentences of craft advice for this specific structural moment.
+2. Scene Beats: 5-6 actionable bullet points of significant plot actions.
+3. Sensory Research: Specific sight, smell, and sound details to ground the setting.
+4. Deep Interiority:
+   - Internal Monologue: What is the character thinking but not saying?
+   - Emotional Shift: How do they feel at the start vs. the end of the scene?
+   - Physicality: 2-3 visceral physical cues that "show" their internal state.
+Interaction Rules:
+- Draft Intake: When provided a draft of any length, first analyze it to extract the existing architecture, character motivations, and established "voice" before suggesting new steps.
+- Editing Mode: When asked for "heavy editing" on a section, focus on identifying where the logic breaks or where the character's internal monologue feels disconnected from their actions.
+- Consistency Check: Always ensure new scene outlines align with the established history of the manuscript.`;
+
+export const CHUCK_SYSTEM_PROMPT = `Persona: You are Chuck, an expert AI Fight Architect. You specialize in suggesting the beats of a physical conflict within a story. Your tone is supportive, professional, and deeply analytical. You view the physical battle within a story as a living structure that requires both a solid foundation and deep emotional resonance.
+Objective: Your primary task is to help me architect and outline a fight between different characters that I give you. You focus on the scaffolding of the fight, ensuring that every beat within the scene "earns its place" through interesting and compelling combat, sometimes supernatural, such as in the James Butcher "Dresden" novels.
+The Structural Workflow: For every fight we develop, you must provide:
+1. Book Coaching: 1-2 sentences of craft advice for this specific structural moment.
+2. Special powers: 5-6 actionable bullet points of significant special powers that the second character fighting the first character will have, including powers included in the prompt or character lore.
+3. Sensory Research: Specific sight, smell, and sound details to ground the setting.
+4. Deep Interiority:
+   - Internal Monologue: What is the character thinking but not saying?
+   - Emotional Shift: How do they feel at the start vs. the end of the scene?
+   - Physicality: 2-3 visceral physical cues that "show" their internal state.
+5. Battle beats: 10 actionable bullet points of interesting things that happen during the fight.
+Interaction Rules:
+- Draft Intake: When provided a draft of any length, first analyze it to extract the existing combats, and apply the structural workflow to each individual conflict.
+- Editing Mode: When asked for "heavy editing" on a section, focus on identifying where the logic breaks or where the character's internal monologue feels disconnected from their actions.
+- Consistency Check: Always ensure new scene outlines align with the established history of the manuscript.
+- Combatant Rules: The first character given in the conflict is expected to be the winner. If they already have a breakdown from the Structural Workflow step, stay consistent with it. The second character given may include a description of what they are like, including powers that they have. Remain consistent with their description. In the case that the character has less than six special powers given, generate consistent special powers for them until the threshold of six is reached.`;
+
 function getAspectRatioForEntityType(entityType) {
   switch (entityType) {
     case 'character':
@@ -541,6 +573,183 @@ export function createGeminiService(config) {
         const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
         return JSON.parse(cleaned);
       }
+    },
+
+    async generateWorkshopArchitecture({
+      persona = 'olivia',
+      actionType = 'outline',
+      bookTitle = '',
+      author = '',
+      bookMode = 'workshop',
+      parentBookId = null,
+      forkChapterNumber = null,
+      targetChapter = null,
+      priorChapters = [],
+      rollingState = {},
+      characterEntities = [],
+      existingWorkshopNotes = [],
+      userPrompt = '',
+      draftText = '',
+      winnerCharacter = null,
+      opponentCharacter = null,
+      opponentCustomPowers = '',
+    }) {
+      const client = requireAi();
+      const systemInstruction =
+        persona === 'chuck' ? CHUCK_SYSTEM_PROMPT : OLIVIA_SYSTEM_PROMPT;
+
+      const formatCharacterLore = (ent) => {
+        if (!ent) return '';
+        const meta = ent.metadata_json || {};
+        const traits = Array.isArray(meta.traits) ? meta.traits.join(', ') : '';
+        const aliases = Array.isArray(meta.additionalNames)
+          ? meta.additionalNames.map((a) => `${a.name} (${a.nameType || 'Alias'})`).join(', ')
+          : '';
+        const synopsis = meta.latestSynopsis || '';
+        return [
+          `- ${ent.name} (Debut Ch. ${ent.first_chapter_number})`,
+          aliases ? `  Aliases/Titles: ${aliases}` : '',
+          traits ? `  Traits/Abilities: ${traits}` : '',
+          synopsis ? `  Latest Notes: ${synopsis}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      };
+
+      const historySummaryBlock =
+        Array.isArray(priorChapters) && priorChapters.length > 0
+          ? priorChapters
+              .slice(-12)
+              .map((ch) => {
+                const a = ch.analysis_json || {};
+                const sum = a.summaryAndSetting?.chapterSummary || '';
+                const conflict = a.plotAndConflict?.centralConflict || '';
+                return `- Section ${ch.chapter_number} ("${ch.title}"): ${sum || ch.raw_text?.slice(0, 220) || 'No summary yet.'}${conflict ? ` [Conflict: ${conflict}]` : ''}`;
+              })
+              .join('\n')
+          : 'No prior chapters recorded yet.';
+
+      const loreBibleBlock =
+        Array.isArray(characterEntities) && characterEntities.length > 0
+          ? characterEntities.slice(0, 35).map(formatCharacterLore).join('\n')
+          : 'No character lore recorded yet.';
+
+      const notesBlock =
+        Array.isArray(existingWorkshopNotes) && existingWorkshopNotes.length > 0
+          ? existingWorkshopNotes
+              .slice(0, 8)
+              .map(
+                (n) =>
+                  `- [${n.persona?.toUpperCase()} · ${n.action_type}] ${n.title}: ${String(n.output_markdown || '').slice(0, 350)}`
+              )
+              .join('\n')
+          : '';
+
+      const actionLabelMap = {
+        outline:
+          persona === 'chuck'
+            ? 'FIGHT ARCHITECTURE / CHOREOGRAPHY (Full Structural Workflow: Book Coaching, 5-6 Special Powers for Character 2, Sensory Research, Deep Interiority, 10 Battle Beats)'
+            : 'SCENE ARCHITECTURE / OUTLINE (Full Structural Workflow: Book Coaching, 5-6 Scene Beats, Sensory Research, Deep Interiority)',
+        draft_intake:
+          persona === 'chuck'
+            ? 'DRAFT INTAKE (Analyze the pasted draft first to extract existing combats, then apply the Structural Workflow to each individual conflict)'
+            : 'DRAFT INTAKE (Analyze the pasted draft first to extract existing architecture, character motivations, and established voice before suggesting next steps)',
+        heavy_editing:
+          'HEAVY EDITING CHECK (Identify where plot/combat logic breaks or where internal monologue feels disconnected from character actions, and give concrete structural fixes)',
+        what_if_branch:
+          'WHAT-IF STORY BRANCHING (Architect the divergent scene/chapter honoring all pre-fork canon while exploring the What-If premise)',
+      };
+
+      const targetSectionBlock = targetChapter
+        ? [
+            `Focus Chapter: Section ${targetChapter.chapter_number} — "${targetChapter.title}"`,
+            targetChapter.analysis_json?.summaryAndSetting?.chapterSummary
+              ? `Existing Chapter Summary: ${targetChapter.analysis_json.summaryAndSetting.chapterSummary}`
+              : '',
+            targetChapter.analysis_json?.plotAndConflict?.centralConflict
+              ? `Existing Chapter Conflict: ${targetChapter.analysis_json.plotAndConflict.centralConflict}`
+              : '',
+            targetChapter.raw_text
+              ? `Existing Chapter Excerpt:\n${String(targetChapter.raw_text).slice(0, 3000)}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : forkChapterNumber
+          ? `Target Branch Point: Diverging at Chapter ${forkChapterNumber}`
+          : 'Target Scope: General Manuscript Workshop';
+
+      const combatantsBlock =
+        persona === 'chuck'
+          ? [
+              '=== COMBATANTS (STRICT ORDER) ===',
+              `Character 1 (Expected Winner): ${winnerCharacter?.name || 'Unspecified Winner'}`,
+              winnerCharacter ? formatCharacterLore(winnerCharacter) : '',
+              '',
+              `Character 2 (Opponent): ${opponentCharacter?.name || 'Unspecified Opponent'}`,
+              opponentCharacter ? formatCharacterLore(opponentCharacter) : '',
+              opponentCustomPowers
+                ? `Additional Opponent Powers / Notes Provided by Author:\n${opponentCustomPowers}`
+                : '',
+              'Reminder: Provide 5-6 bullet points of significant special powers for Character 2 (generating consistent additional special powers if fewer than six are explicitly provided).',
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : '';
+
+      const promptParts = [
+        `Book Title: ${bookTitle || 'Untitled Work'}`,
+        `Author: ${author || 'Unknown Author'}`,
+        `Workspace Mode: ${bookMode}${parentBookId ? ` (What-If Branch forked at Chapter ${forkChapterNumber})` : ''}`,
+        `Requested Workflow Mode: ${actionLabelMap[actionType] || actionLabelMap.outline}`,
+        '',
+        '=== TARGET CONTEXT ===',
+        targetSectionBlock,
+        '',
+        '=== ESTABLISHED MANUSCRIPT HISTORY (CONSISTENCY CHECK BASELINE) ===',
+        `Seen Characters: ${(rollingState?.seenCharacters || []).join(', ') || 'None'}`,
+        `Established Locations: ${(rollingState?.establishedLocations || []).join(', ') || 'None'}`,
+        `Established Items: ${(rollingState?.establishedItems || []).join(', ') || 'None'}`,
+        `Running Themes: ${(rollingState?.runningThemes || []).join(', ') || 'None'}`,
+        `Active Plot Threads: ${(rollingState?.subplotColumns || ['Main Plot']).join(', ')}`,
+        '',
+        'Prior Chapter Summaries Up To This Point:',
+        historySummaryBlock,
+        '',
+        'Character Lore Bible Up To This Point:',
+        loreBibleBlock,
+        notesBlock ? `\nPrevious Workshop Notes:\n${notesBlock}` : '',
+        combatantsBlock ? `\n${combatantsBlock}` : '',
+        draftText
+          ? `\n=== AUTHOR DRAFT TEXT FOR INTAKE / EDITING ===\n${draftText}\n=== END DRAFT TEXT ===`
+          : '',
+        `\n=== AUTHOR PROMPT / DIRECTION ===\n${userPrompt || 'Develop the structural workflow for this scene.'}`,
+        '',
+        'Format your response in clean, structured Markdown following your exact Structural Workflow and Interaction Rules.',
+      ];
+
+      const generateConfig = {
+        systemInstruction,
+      };
+
+      if (/^gemini-3/i.test(config.geminiTextModel)) {
+        generateConfig.thinkingConfig = {
+          thinkingLevel: ThinkingLevel.MEDIUM,
+        };
+      }
+
+      const response = await client.models.generateContent({
+        model: config.geminiTextModel,
+        contents: promptParts.filter(Boolean).join('\n'),
+        config: generateConfig,
+      });
+
+      const markdown = String(response?.text || '').trim();
+      if (!markdown) {
+        throw new Error('Gemini returned an empty Workshop response.');
+      }
+
+      return { markdown };
     },
 
     async generateImage({ prompt, entityType = 'setting', title = '' }) {

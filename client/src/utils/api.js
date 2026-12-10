@@ -123,4 +123,85 @@ export const api = {
       body: JSON.stringify({ locked: Boolean(locked) }),
     });
   },
+
+  setBookMode({ bookId, mode }) {
+    return requestJson(`/api/books/${encodeURIComponent(bookId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ mode }),
+    });
+  },
+
+  forkBook({ bookId, forkChapterNumber, title, whatIfPremise }) {
+    return requestJson(`/api/books/${encodeURIComponent(bookId)}/fork`, {
+      method: 'POST',
+      body: JSON.stringify({ forkChapterNumber, title, whatIfPremise }),
+    });
+  },
+
+  generateWorkshop({
+    bookId,
+    chapterId,
+    persona,
+    actionType,
+    userPrompt,
+    draftText,
+    winnerCharacterId,
+    opponentCharacterId,
+    opponentCustomPowers,
+  }) {
+    return requestJson('/api/workshop/generate', {
+      method: 'POST',
+      body: JSON.stringify({
+        bookId,
+        chapterId: chapterId || null,
+        persona,
+        actionType,
+        userPrompt,
+        draftText,
+        winnerCharacterId: winnerCharacterId || null,
+        opponentCharacterId: opponentCharacterId || null,
+        opponentCustomPowers: opponentCustomPowers || '',
+      }),
+    });
+  },
+
+  listWorkshopNotes(bookId) {
+    return requestJson(`/api/workshop/notes?bookId=${encodeURIComponent(bookId)}`);
+  },
+
+  createWorkshopNote({
+    bookId,
+    chapterId,
+    persona,
+    actionType,
+    title,
+    inputPayload,
+    outputMarkdown,
+  }) {
+    return requestJson('/api/workshop/notes', {
+      method: 'POST',
+      body: JSON.stringify({
+        bookId,
+        chapterId: chapterId || null,
+        persona,
+        actionType,
+        title,
+        inputPayload: inputPayload || {},
+        outputMarkdown,
+      }),
+    });
+  },
+
+  updateWorkshopNote({ noteId, title, outputMarkdown, chapterId }) {
+    return requestJson(`/api/workshop/notes/${encodeURIComponent(noteId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title, outputMarkdown, chapterId }),
+    });
+  },
+
+  deleteWorkshopNote(noteId) {
+    return requestJson(`/api/workshop/notes/${encodeURIComponent(noteId)}`, {
+      method: 'DELETE',
+    });
+  },
 };

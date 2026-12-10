@@ -1,14 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BookMarked, Loader2, Menu } from 'lucide-react';
+import {
+  Archive,
+  BookMarked,
+  BookOpen,
+  GitBranch,
+  Grid3X3,
+  Loader2,
+  Menu,
+  NotebookPen,
+  Sparkles,
+} from 'lucide-react';
 import { api } from './utils/api.js';
 import { Sidebar } from './components/Sidebar.jsx';
 import { AddChapterModal } from './components/AddChapterModal.jsx';
 import { ManageChaptersModal } from './components/ManageChaptersModal.jsx';
+import ForkWhatIfModal from './components/ForkWhatIfModal.jsx';
+import WorkshopArchitectDrawer from './components/WorkshopArchitectDrawer.jsx';
 import { BookshelfView } from './views/BookshelfView.jsx';
 import { UploadView } from './views/UploadView.jsx';
 import { ChapterView } from './views/ChapterView.jsx';
 import { EntityIndexView } from './views/EntityIndexView.jsx';
 import { PlotGridView } from './views/PlotGridView.jsx';
+import WorkshopNotesView from './views/WorkshopNotesView.jsx';
 
 export default function App() {
   const [health, setHealth] = useState(null);
@@ -17,7 +30,7 @@ export default function App() {
   const [booksError, setBooksError] = useState('');
 
   // Navigation & responsive sidebar
-  const [activeView, setActiveView] = useState('bookshelf'); // bookshelf | upload | chapter | characters | world | plot-grid
+  const [activeView, setActiveView] = useState('bookshelf'); // bookshelf | upload | chapter | characters | world | plot-grid | workshop-notes
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showAddChapterModal, setShowAddChapterModal] = useState(false);
@@ -28,8 +41,15 @@ export default function App() {
   const [chapters, setChapters] = useState([]);
   const [entities, setEntities] = useState([]);
   const [plotGridCells, setPlotGridCells] = useState([]);
+  const [workshopNotes, setWorkshopNotes] = useState([]);
   const [selectedChapterId, setSelectedChapterId] = useState(null);
   const [loadingBookDetail, setLoadingBookDetail] = useState(false);
+
+  // Workshop & What-If state
+  const [workshopDrawerOpen, setWorkshopDrawerOpen] = useState(false);
+  const [forkModalChapter, setForkModalChapter] = useState(null);
+  const [forkingBook, setForkingBook] = useState(false);
+  const [forkError, setForkError] = useState('');
 
   // Sequential chapter analysis runner
   const [isAnalyzingSequential, setIsAnalyzingSequential] = useState(false);
@@ -73,6 +93,8 @@ export default function App() {
     stopRunnerRef.current = true;
     setIsAnalyzingSequential(false);
     setAnalysisError('');
+    setForkModalChapter(null);
+    setForkError('');
     setLoadingBookDetail(true);
     try {
       const data = await api.getBook(bookId);
@@ -80,6 +102,8 @@ export default function App() {
       setChapters(data.chapters || []);
       setEntities(data.entities || []);
       setPlotGridCells(data.plotGridCells || []);
+      setWorkshopNotes(data.workshopNotes || []);
+      setWorkshopDrawerOpen(false);
       setSelectedChapterId(data.chapters?.[0]?.id || null);
       setActiveView('chapter');
     } catch (err) {
@@ -95,6 +119,8 @@ export default function App() {
     setChapters(data.chapters || []);
     setEntities(data.entities || []);
     setPlotGridCells(data.plotGridCells || []);
+    setWorkshopNotes(data.workshopNotes || []);
+    setWorkshopDrawerOpen(data.book?.mode === 'workshop');
     setSelectedChapterId(data.chapters?.[0]?.id || null);
     setActiveView('chapter');
     loadBookshelf();
@@ -108,6 +134,8 @@ export default function App() {
         setChapters([]);
         setEntities([]);
         setPlotGridCells([]);
+        setWorkshopNotes([]);
+        setWorkshopDrawerOpen(false);
         setSelectedChapterId(null);
         setActiveView('bookshelf');
       }
@@ -475,8 +503,89 @@ export default function App() {
     scrollToPageTop();
   };
 
+  const handleToggleBookMode = useCallback(
+    async (nextMode) => {
+      if (!activeBook?.id || activeBook.mode === nextMode) return;
+      try {
+        const res = await api.setBookMode({ bookId: activeBook.id, mode: nextMode });
+        if (res.book) {
+          setActiveBook(res.book);
+          setBooks((prev) => prev.map((b) => (b.id === res.book.id ? res.book : b)));
+          setWorkshopDrawerOpen(res.book.mode === 'workshop');
+        }
+      } catch (err) {
+        setBooksError(err.message || 'Failed to update book mode.');
+      }
+    },
+    [activeBook?.id, activeBook?.mode]
+  );
+
+  const handleOpenForkModal = useCallback((chapter) => {
+    setForkError('');
+    setForkModalChapter(chapter);
+  }, []);
+
+  const handleForkBook = useCallback(
+    async ({ forkChapterNumber, title, whatIfPremise }) => {
+      if (!activeBook?.id) return;
+      setForkingBook(true);
+      setForkError('');
+      try {
+        const data = await api.forkBook({
+          bookId: activeBook.id,
+          forkChapterNumber,
+          title,
+          whatIfPremise,
+        });
+        setActiveBook(data.book);
+        setChapters(data.chapters || []);
+        setEntities(data.entities || []);
+        setPlotGridCells(data.plotGridCells || []);
+        setWorkshopNotes(data.workshopNotes || []);
+        setSelectedChapterId(data.chapters?.[0]?.id || null);
+        setForkModalChapter(null);
+        setActiveView('workshop-notes');
+        setWorkshopDrawerOpen(true);
+        loadBookshelf();
+      } catch (err) {
+        setForkError(err.message || 'Failed to create What-If Workshop branch.');
+      } finally {
+        setForkingBook(false);
+      }
+    },
+    [activeBook?.id, loadBookshelf]
+  );
+
+  const handleGenerateWorkshop = useCallback((payload) => {
+    return api.generateWorkshop(payload);
+  }, []);
+
+  const handleSaveWorkshopNote = useCallback(async (payload) => {
+    const res = await api.createWorkshopNote(payload);
+    if (res.note) {
+      setWorkshopNotes((prev) => [res.note, ...prev]);
+    }
+    return res.note;
+  }, []);
+
+  const handleUpdateWorkshopNote = useCallback(async (payload) => {
+    const res = await api.updateWorkshopNote(payload);
+    if (res.note) {
+      setWorkshopNotes((prev) => prev.map((n) => (n.id === res.note.id ? res.note : n)));
+    }
+    return res.note;
+  }, []);
+
+  const handleDeleteWorkshopNote = useCallback(async (noteId) => {
+    await api.deleteWorkshopNote(noteId);
+    setWorkshopNotes((prev) => prev.filter((n) => n.id !== noteId));
+  }, []);
+
   const selectedChapter =
     chapters.find((c) => c.id === selectedChapterId) || chapters[0] || null;
+
+  const isBookWorkspace =
+    Boolean(activeBook) && activeView !== 'bookshelf' && activeView !== 'upload';
 
   return (
     <div className="app-shell">
@@ -487,6 +596,7 @@ export default function App() {
         onRenameBook={handleRenameBook}
         chapters={chapters}
         entities={entities}
+        workshopNotesCount={workshopNotes.length}
         selectedChapterId={selectedChapter?.id || null}
         onSelectChapter={handleSelectChapter}
         onOpenAddChapter={() => setShowAddChapterModal(true)}
@@ -513,14 +623,99 @@ export default function App() {
               <BookMarked size={15} />
             </span>
             <span style={{ fontFamily: 'var(--font-serif)', fontWeight: 600, fontSize: '1.05rem' }}>
-              {activeBook && activeView !== 'bookshelf' && activeView !== 'upload'
-                ? activeBook.title
-                : 'Story Architect'}
+              {isBookWorkspace ? activeBook.title : 'Story Architect'}
             </span>
           </div>
 
           <div style={{ width: 34 }} />
         </header>
+
+        {isBookWorkspace && (
+          <div className="workspace-mode-bar" role="region" aria-label="Book Workspace Controls">
+            <div className="workspace-mode-bar-left">
+              <h2 className="workspace-book-title">{activeBook.title}</h2>
+              {activeBook.fork_chapter_number && (
+                <span className="workspace-fork-badge">
+                  <GitBranch size={14} aria-hidden="true" />
+                  What-If Branch from Ch. {activeBook.fork_chapter_number}
+                </span>
+              )}
+              <div className="workspace-quick-tabs" role="navigation" aria-label="Story views">
+                <button
+                  type="button"
+                  id="header-tab-chapter"
+                  className={`workspace-tab-btn ${activeView === 'chapter' ? 'active' : ''}`}
+                  onClick={() => handleSelectView('chapter')}
+                >
+                  <BookOpen size={16} aria-hidden="true" />
+                  <span>Chapter Outline</span>
+                </button>
+                <button
+                  type="button"
+                  id="header-tab-plot-grid"
+                  className={`workspace-tab-btn ${activeView === 'plot-grid' ? 'active' : ''}`}
+                  onClick={() => handleSelectView('plot-grid')}
+                >
+                  <Grid3X3 size={16} aria-hidden="true" />
+                  <span>Plot Grid</span>
+                </button>
+                <button
+                  type="button"
+                  id="header-tab-workshop-notes"
+                  className={`workspace-tab-btn ${activeView === 'workshop-notes' ? 'active' : ''}`}
+                  onClick={() => handleSelectView('workshop-notes')}
+                >
+                  <NotebookPen size={16} aria-hidden="true" />
+                  <span>Workshop Notes</span>
+                  {workshopNotes.length > 0 && (
+                    <span className="workspace-tab-count">{workshopNotes.length}</span>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="workspace-mode-bar-right">
+              <div className="mode-toggle-group" role="group" aria-label="Book Mode">
+                <button
+                  type="button"
+                  id="mode-toggle-archive"
+                  className={`mode-toggle-btn ${activeBook.mode !== 'workshop' ? 'active' : ''}`}
+                  aria-pressed={activeBook.mode !== 'workshop'}
+                  onClick={() => handleToggleBookMode('archive')}
+                >
+                  <Archive size={16} aria-hidden="true" />
+                  <span>Archive</span>
+                </button>
+                <button
+                  type="button"
+                  id="mode-toggle-workshop"
+                  className={`mode-toggle-btn ${
+                    activeBook.mode === 'workshop' ? 'active workshop' : ''
+                  }`}
+                  aria-pressed={activeBook.mode === 'workshop'}
+                  onClick={() => handleToggleBookMode('workshop')}
+                >
+                  <Sparkles size={16} aria-hidden="true" />
+                  <span>Workshop</span>
+                </button>
+              </div>
+
+              {activeBook.mode === 'workshop' && (
+                <button
+                  type="button"
+                  id="header-toggle-architect-btn"
+                  className="btn btn-primary workshop-action-btn"
+                  onClick={() => setWorkshopDrawerOpen((open) => !open)}
+                  aria-expanded={workshopDrawerOpen}
+                  aria-controls="workshop-architect-drawer"
+                >
+                  <Sparkles size={17} aria-hidden="true" />
+                  <span>{workshopDrawerOpen ? 'Hide AI Architect' : 'AI Architect'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         <main className="main-content">
           {loadingBookDetail ? (
@@ -548,6 +743,7 @@ export default function App() {
               onRenameChapter={handleRenameChapter}
               onJumpToPlotGrid={() => setActiveView('plot-grid')}
               onScanPlotCell={handleScanPlotGridCell}
+              onOpenForkModal={handleOpenForkModal}
               isAnalyzingSequential={isAnalyzingSequential}
               analyzingChapterNumber={analyzingChapterNumber}
               analysisError={analysisError}
@@ -605,6 +801,17 @@ export default function App() {
               analyzingChapterNumber={analyzingChapterNumber}
               onStopSequentialAnalysis={handleStopSequentialAnalysis}
             />
+          ) : activeView === 'workshop-notes' && activeBook ? (
+            <WorkshopNotesView
+              book={activeBook}
+              chapters={chapters}
+              notes={workshopNotes}
+              onUpdateNote={handleUpdateWorkshopNote}
+              onDeleteNote={handleDeleteWorkshopNote}
+              onOpenDrawer={
+                activeBook.mode === 'workshop' ? () => setWorkshopDrawerOpen(true) : null
+              }
+            />
           ) : (
             <BookshelfView
               books={books}
@@ -620,6 +827,36 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {isBookWorkspace && activeBook?.mode === 'workshop' && (
+        <WorkshopArchitectDrawer
+          book={activeBook}
+          chapters={chapters}
+          entities={entities}
+          activeChapterId={selectedChapter?.id || null}
+          isOpen={workshopDrawerOpen}
+          onToggleOpen={setWorkshopDrawerOpen}
+          onGenerate={handleGenerateWorkshop}
+          onSaveNote={handleSaveWorkshopNote}
+        />
+      )}
+
+      {forkModalChapter && activeBook && (
+        <ForkWhatIfModal
+          book={activeBook}
+          chapter={forkModalChapter}
+          isOpen={Boolean(forkModalChapter)}
+          isSubmitting={forkingBook}
+          error={forkError}
+          onClose={() => {
+            if (!forkingBook) {
+              setForkModalChapter(null);
+              setForkError('');
+            }
+          }}
+          onConfirm={handleForkBook}
+        />
+      )}
 
       {showAddChapterModal && activeBook && (
         <AddChapterModal

@@ -4,7 +4,9 @@ import {
   Check,
   Compass,
   Flame,
+  GitBranch,
   Grid3X3,
+  Info,
   Loader2,
   MapPin,
   Package,
@@ -51,6 +53,7 @@ export function ChapterView({
   onRenameChapter,
   onJumpToPlotGrid,
   onScanPlotCell,
+  onOpenForkModal,
   isAnalyzingSequential,
   analyzingChapterNumber,
   analysisError,
@@ -408,8 +411,31 @@ export function ChapterView({
                     : 'Regenerate All Images'}
             </button>
           )}
+          {book?.mode !== 'workshop' && onOpenForkModal && chapter && (
+            <button
+              type="button"
+              id="branch-what-if-btn"
+              className="branch-whatif-btn"
+              onClick={() => onOpenForkModal(chapter)}
+            >
+              <GitBranch size={17} aria-hidden="true" />
+              <span>Branch / What-If from Chapter {chapter.chapter_number}</span>
+            </button>
+          )}
         </div>
       </header>
+
+      {book?.fork_chapter_number && chapter.chapter_number < book.fork_chapter_number && (
+        <div className="canonical-baseline-banner" role="note">
+          <Info size={18} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <div>
+            <strong>Canonical Baseline (Read-Only History):</strong> This chapter occurred before
+            your What-If branch point at Chapter {book.fork_chapter_number}. Use the{' '}
+            <strong>AI Architect</strong> panel or <strong>Workshop Notes</strong> tab to draft
+            and choreograph divergent scenes from Chapter {book.fork_chapter_number} onward.
+          </div>
+        </div>
+      )}
 
       {!analysis ? (
         <div className="empty-state">

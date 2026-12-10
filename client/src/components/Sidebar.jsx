@@ -7,11 +7,13 @@ import {
   Grid3X3,
   Library,
   Loader2,
+  NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Plus,
   SlidersHorizontal,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react';
@@ -25,6 +27,7 @@ export function Sidebar({
   onRenameBook,
   chapters,
   entities,
+  workshopNotesCount = 0,
   selectedChapterId,
   onSelectChapter,
   onOpenAddChapter,
@@ -249,6 +252,18 @@ export function Sidebar({
                   {activeBook.author && (
                     <div className="sidebar-active-book-author">{activeBook.author}</div>
                   )}
+                  {!collapsed && (
+                    <div
+                      className={`sidebar-mode-pill ${
+                        activeBook.mode === 'workshop' ? 'workshop' : 'archive'
+                      }`}
+                    >
+                      {activeBook.mode === 'workshop' ? 'Workshop Mode' : 'Archive Mode'}
+                      {activeBook.fork_chapter_number
+                        ? ` · What-If Ch. ${activeBook.fork_chapter_number}`
+                        : ''}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -312,6 +327,23 @@ export function Sidebar({
                   >
                     <Grid3X3 size={18} />
                     {!collapsed && <span className="nav-item-label">Plot Grid</span>}
+                  </button>
+                  <button
+                    type="button"
+                    id="nav-workshop-notes"
+                    className={`nav-item ${activeView === 'workshop-notes' ? 'active' : ''}`}
+                    onClick={() => handleNav('workshop-notes')}
+                    title="Workshop Notes"
+                  >
+                    <NotebookPen size={18} />
+                    {!collapsed && (
+                      <>
+                        <span className="nav-item-label">Workshop Notes</span>
+                        {workshopNotesCount > 0 && (
+                          <span className="nav-badge">{workshopNotesCount}</span>
+                        )}
+                      </>
+                    )}
                   </button>
                 </nav>
               </div>

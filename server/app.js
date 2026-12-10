@@ -10,6 +10,7 @@ import { createGeminiService } from './services/gemini.js';
 import { createBooksRouter } from './routes/books.js';
 import { createAnalysisRouter } from './routes/analysis.js';
 import { createImagesRouter } from './routes/images.js';
+import { createWorkshopRouter } from './routes/workshop.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -51,6 +52,7 @@ export function createApp({
 
   app.use('/api/books', createBooksRouter({ supabaseService }));
   app.use('/api/analyze-chapter', createAnalysisRouter({ supabaseService, geminiService }));
+  app.use('/api/workshop', createWorkshopRouter({ supabaseService, geminiService }));
   app.use('/api', createImagesRouter({ supabaseService, geminiService }));
 
   // Return JSON 404 for unknown API paths
