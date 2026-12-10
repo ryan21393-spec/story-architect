@@ -3,7 +3,9 @@ import {
   Check,
   Copy,
   Edit3,
+  FileText,
   GitBranch,
+  Loader2,
   Save,
   Sparkles,
   Swords,
@@ -12,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import MarkdownContent from '../components/MarkdownContent';
+import { openNoteInGoogleDocs } from '../utils/openInGoogleDocs.ts';
 
 const ACTION_LABELS = {
   outline: 'Outline / Choreograph',
@@ -35,6 +38,9 @@ export default function WorkshopNotesView({
   const [savingId, setSavingId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
+  const [docsLoadingId, setDocsLoadingId] = useState(null);
+  const [docsStatusById, setDocsStatusById] = useState({});
+  const [toastMessage, setToastMessage] = useState('');
   const [actionError, setActionError] = useState('');
 
   const chapterMap = useMemo(() => {
@@ -151,6 +157,49 @@ export default function WorkshopNotesView({
     }
   };
 
+  const handleOpenInGoogleDocs = async (note) => {
+    if (docsLoadingId === note.id) return;
+    setActionError('');
+    setDocsLoadingId(note.id);
+
+    const chapter = note.chapter_id ? chapterMap.get(note.chapter_id) : null;
+    const chapterLabel = chapter
+      ? `Chapter ${chapter.chapter_number}${chapter.title ? `: ${chapter.title}` : ''}`
+      : book?.fork_chapter_number
+        ? `What-If Branch (Ch. ${book.fork_chapter_number}+)`
+        : 'Book Workshop';
+
+    try {
+      const result = await openNoteInGoogleDocs({
+        bookTitle: book?.title || 'Story Architect',
+        chapterLabel,
+        persona: note.persona,
+        noteTitle: note.title || 'Workshop Note',
+        markdownContent: note.output_markdown || '',
+      });
+      setDocsStatusById((prev) => ({ ...prev, [note.id]: result.buttonLabel }));
+      setTimeout(() => {
+        setDocsStatusById((prev) => {
+          if (prev[note.id] !== result.buttonLabel) return prev;
+          const next = { ...prev };
+          delete next[note.id];
+          return next;
+        });
+      }, 4500);
+
+      if (result.toastMessage) {
+        setToastMessage(result.toastMessage);
+        setTimeout(() => {
+          setToastMessage((prev) => (prev === result.toastMessage ? '' : prev));
+        }, 9000);
+      }
+    } catch (err) {
+      setActionError(err.message || 'Could not open note in Google Docs.');
+    } finally {
+      setDocsLoadingId((prev) => (prev === note.id ? null : prev));
+    }
+  };
+
   return (
     <section className="workshop-notes-view" aria-label="Workshop Notes and Drafts">
       <header className="page-header workshop-notes-header">
@@ -200,6 +249,24 @@ export default function WorkshopNotesView({
         </div>
       </header>
 
+      {toastMessage && (
+        <div className="workshop-toast-banner" role="status" aria-live="polite">
+          <div className="workshop-toast-content">
+            <FileText size={20} aria-hidden="true" />
+            <span>{toastMessage}</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary workshop-toast-dismiss"
+            onClick={() => setToastMessage('')}
+            aria-label="Dismiss notification"
+          >
+            <X size={18} aria-hidden="true" />
+            <span>Dismiss</span>
+          </button>
+        </div>
+      )}
+
       {actionError && (
         <div className="workshop-error-banner" role="alert">
           {actionError}
@@ -236,6 +303,8 @@ export default function WorkshopNotesView({
                   const isEditing = editingNoteId === note.id;
                   const isChuck = note.persona === 'chuck';
                   const isWhatIf = note.action_type === 'what_if_branch';
+                  const isDocsOpening = docsLoadingId === note.id;
+                  const docsDoneLabel = docsStatusById[note.id];
 
                   return (
                     <article key={note.id} className="workshop-note-card">
@@ -252,6 +321,31 @@ export default function WorkshopNotesView({
                         </div>
 
                         <div className="workshop-note-card-actions">
+                          <button
+                            type="button"
+                            className={`btn workshop-docs-btn ${docsDoneLabel ? 'is-done' : ''}`}
+                            onClick={() => handleOpenInGoogleDocs(note)}
+                            disabled={isDocsOpening}
+                            aria-label={`Open ${note.title} in Google Docs`}
+                          >
+                            {isDocsOpening ? (
+                              <>
+                                <Loader2 size={18} className="spin" aria-hidden="true" />
+                                <span>Opening in Docs...</span>
+                              </>
+                            ) : docsDoneLabel ? (
+                              <>
+                                <Check size={18} aria-hidden="true" />
+                                <span>{docsDoneLabel}</span>
+                              </>
+                            ) : (
+                              <>
+                                <FileText size={18} aria-hidden="true" />
+                                <span>Open in Google Docs</span>
+                              </>
+                            )}
+                          </button>
+
                           <button
                             type="button"
                             className="btn btn-secondary workshop-card-btn"

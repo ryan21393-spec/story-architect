@@ -2052,7 +2052,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
 }
 
 @media (max-width: 640px) {
@@ -2216,7 +2216,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
 }
 
 .workshop-persona-pill {
@@ -2425,15 +2425,70 @@
 .workshop-note-card-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
-.workshop-card-btn {
+.workshop-card-btn,
+.workshop-docs-btn,
+.workshop-toast-dismiss {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 14px;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 16px;
+  font-weight: 700;
+  border-width: 2px;
+}
+
+.workshop-docs-btn {
+  border-color: #1e3a8a;
+  background: #1d4ed8;
+  color: #ffffff;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.workshop-docs-btn:hover:not(:disabled) {
+  background: #1e40af;
+  border-color: #172554;
+}
+
+.workshop-docs-btn.is-done {
+  background: #065f46;
+  border-color: #064e3b;
+  color: #ffffff;
+}
+
+.workshop-docs-btn:focus-visible,
+.workshop-toast-dismiss:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 0;
+  box-shadow: 0 0 0 4px #d97706;
+}
+
+.workshop-toast-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: var(--radius-md);
+  border: 2px solid #1e3a8a;
+  background: #eff6ff;
+  color: #172554;
+  font-weight: 700;
+  font-size: 0.96rem;
+  box-shadow: 0 6px 20px rgba(30, 58, 138, 0.14);
+}
+
+.workshop-toast-content {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .workshop-delete-btn {

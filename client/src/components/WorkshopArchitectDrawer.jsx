@@ -4,14 +4,17 @@ import {
   Check,
   ChevronRight,
   Copy,
+  FileText,
   Loader2,
   Maximize2,
   Minimize2,
   Sparkles,
   Swords,
   Wand2,
+  X,
 } from 'lucide-react';
 import MarkdownContent from './MarkdownContent';
+import { openNoteInGoogleDocs } from '../utils/openInGoogleDocs.ts';
 
 const WORKFLOW_OPTIONS = [
   {
@@ -86,6 +89,9 @@ export default function WorkshopArchitectDrawer({
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [docsOpening, setDocsOpening] = useState(false);
+  const [docsDoneLabel, setDocsDoneLabel] = useState('');
+  const [docsToast, setDocsToast] = useState('');
   const [error, setError] = useState('');
   const [previewResult, setPreviewResult] = useState(null);
   const [noteTitle, setNoteTitle] = useState('');
@@ -128,6 +134,8 @@ export default function WorkshopArchitectDrawer({
     setPreviewResult(null);
     setCopied(false);
     setSavedSuccess(false);
+    setDocsDoneLabel('');
+    setDocsToast('');
   }, [book?.id]);
 
   // Allow Escape key to return from full-screen reading view to docked sidebar without discarding output
@@ -189,6 +197,8 @@ export default function WorkshopArchitectDrawer({
     setError('');
     setSavedSuccess(false);
     setCopied(false);
+    setDocsDoneLabel('');
+    setDocsToast('');
     setGenerating(true);
 
     try {
@@ -257,6 +267,43 @@ export default function WorkshopArchitectDrawer({
       setTimeout(() => setCopied(false), 2000);
     } catch {
       setError('Clipboard copy failed in this browser.');
+    }
+  };
+
+  const handleOpenInGoogleDocs = async () => {
+    if (!previewResult?.outputMarkdown || docsOpening) return;
+    setError('');
+    setDocsOpening(true);
+
+    const chapterLabel = selectedChapter
+      ? `Chapter ${selectedChapter.chapter_number}${selectedChapter.title ? `: ${selectedChapter.title}` : ''}`
+      : book?.fork_chapter_number
+        ? `What-If Branch (Ch. ${book.fork_chapter_number}+)`
+        : 'Book Workshop';
+
+    try {
+      const result = await openNoteInGoogleDocs({
+        bookTitle: book?.title || 'Story Architect',
+        chapterLabel,
+        persona: previewResult.persona || persona,
+        noteTitle: noteTitle.trim() || previewResult.suggestedTitle || 'Workshop Note',
+        markdownContent: previewResult.outputMarkdown,
+      });
+      setDocsDoneLabel(result.buttonLabel);
+      setTimeout(() => {
+        setDocsDoneLabel((prev) => (prev === result.buttonLabel ? '' : prev));
+      }, 4500);
+
+      if (result.toastMessage) {
+        setDocsToast(result.toastMessage);
+        setTimeout(() => {
+          setDocsToast((prev) => (prev === result.toastMessage ? '' : prev));
+        }, 9000);
+      }
+    } catch (err) {
+      setError(err.message || 'Could not open note in Google Docs.');
+    } finally {
+      setDocsOpening(false);
     }
   };
 
@@ -350,6 +397,24 @@ export default function WorkshopArchitectDrawer({
         </div>
 
         <div className={`workshop-drawer-body ${isExpanded ? 'is-expanded' : ''}`}>
+          {docsToast && (
+            <div className="workshop-toast-banner" role="status" aria-live="polite">
+              <div className="workshop-toast-content">
+                <FileText size={20} aria-hidden="true" />
+                <span>{docsToast}</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary workshop-toast-dismiss"
+                onClick={() => setDocsToast('')}
+                aria-label="Dismiss notification"
+              >
+                <X size={18} aria-hidden="true" />
+                <span>Dismiss</span>
+              </button>
+            </div>
+          )}
+
           {showReadingMode ? (
             <div className="workshop-reading-container" aria-live="polite">
               <div className="workshop-reading-meta">
@@ -655,6 +720,31 @@ export default function WorkshopArchitectDrawer({
                   <div className="workshop-preview-actions">
                     <button
                       type="button"
+                      id="docked-open-docs-btn"
+                      className={`btn workshop-docs-btn ${docsDoneLabel ? 'is-done' : ''}`}
+                      onClick={handleOpenInGoogleDocs}
+                      disabled={docsOpening}
+                    >
+                      {docsOpening ? (
+                        <>
+                          <Loader2 size={18} className="spin" aria-hidden="true" />
+                          <span>Opening in Docs...</span>
+                        </>
+                      ) : docsDoneLabel ? (
+                        <>
+                          <Check size={18} aria-hidden="true" />
+                          <span>{docsDoneLabel}</span>
+                        </>
+                      ) : (
+                        <>
+                          <FileText size={18} aria-hidden="true" />
+                          <span>Open in Google Docs</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
                       id="docked-copy-markdown-btn"
                       className="btn btn-secondary workshop-footer-btn"
                       onClick={handleCopyMarkdown}
@@ -714,6 +804,31 @@ export default function WorkshopArchitectDrawer({
             </div>
 
             <div className="workshop-footer-actions">
+              <button
+                type="button"
+                id="fullscreen-open-docs-btn"
+                className={`btn workshop-docs-btn ${docsDoneLabel ? 'is-done' : ''}`}
+                onClick={handleOpenInGoogleDocs}
+                disabled={docsOpening}
+              >
+                {docsOpening ? (
+                  <>
+                    <Loader2 size={18} className="spin" aria-hidden="true" />
+                    <span>Opening in Docs...</span>
+                  </>
+                ) : docsDoneLabel ? (
+                  <>
+                    <Check size={18} aria-hidden="true" />
+                    <span>{docsDoneLabel}</span>
+                  </>
+                ) : (
+                  <>
+                    <FileText size={18} aria-hidden="true" />
+                    <span>Open in Google Docs</span>
+                  </>
+                )}
+              </button>
+
               <button
                 type="button"
                 id="fullscreen-copy-markdown-btn"
