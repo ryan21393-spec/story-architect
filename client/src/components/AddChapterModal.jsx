@@ -26,6 +26,7 @@ import {
   getNextLogicalChapterNumber,
   getNextLogicalChapterTitle,
   isPrologueTitle,
+  isSpecialSectionTitle,
   mergeChapters,
   rebalanceGenericChapterTitles,
   renumberChapters,
@@ -41,8 +42,18 @@ export function AddChapterModal({
   onCancel,
   onAddChapters,
 }) {
-  const nextChapterNumber = getNextLogicalChapterNumber(existingChapters);
-  const suggestedTitle = getNextLogicalChapterTitle(existingChapters);
+  const endChapterNumber = getNextLogicalChapterNumber(existingChapters);
+  const endSuggestedTitle = getNextLogicalChapterTitle(existingChapters);
+  const firstExistingNumbered = existingChapters.find((c) => !isSpecialSectionTitle(c.title));
+  const existingStartsAtChapterOne = Boolean(
+    firstExistingNumbered &&
+      /^chapter\s+0*1(?:\b|$)/i.test(String(firstExistingNumbered.title || '').trim())
+  );
+
+  const [insertPosition, setInsertPosition] = useState('end'); // 'end' | 'front'
+  const [shiftExistingTitles, setShiftExistingTitles] = useState(existingStartsAtChapterOne);
+  const nextChapterNumber = insertPosition === 'front' ? 1 : endChapterNumber;
+  const suggestedTitle = insertPosition === 'front' ? 'Chapter 1' : endSuggestedTitle;
 
   const [mode, setMode] = useState('paste'); // 'paste' | 'file'
   const [chapterDetectionMode, setChapterDetectionMode] = useState('standard');
@@ -58,6 +69,33 @@ export function AddChapterModal({
   const [savingMode, setSavingMode] = useState(''); // '' | 'save' | 'analyze'
   const fileInputRef = useRef(null);
   const textareaRefs = useRef({});
+
+  const handleChangeInsertPosition = (nextPos) => {
+    if (nextPos === insertPosition) return;
+    const prevSuggested = insertPosition === 'front' ? 'Chapter 1' : endSuggestedTitle;
+    const nextSuggested = nextPos === 'front' ? 'Chapter 1' : endSuggestedTitle;
+    const prevBase = insertPosition === 'front' ? 1 : endChapterNumber;
+    const nextBase = nextPos === 'front' ? 1 : endChapterNumber;
+
+    setInsertPosition(nextPos);
+    if (!title.trim() || title.trim() === prevSuggested) {
+      setTitle(nextSuggested);
+    }
+    if (parsedList) {
+      setParsedList((prev) => {
+        if (!prev) return prev;
+        const allBareSequentialFromPrev = prev.every((ch, idx) => {
+          const m = String(ch?.title || '').trim().match(/^chapter\s+0*(\d+)$/i);
+          return Boolean(m) && Number.parseInt(m[1], 10) === prevBase + idx;
+        });
+        if (!allBareSequentialFromPrev) return prev;
+        return prev.map((ch, idx) => ({
+          ...ch,
+          title: `Chapter ${nextBase + idx}`,
+        }));
+      });
+    }
+  };
 
   const handleFilesSelected = async (fileList, overrideMode = null) => {
     const files = Array.from(fileList || []).filter(Boolean);
@@ -232,9 +270,15 @@ export function AddChapterModal({
       return;
     }
 
+    const numberedPayloadCount = payload.filter((ch) => !isSpecialSectionTitle(ch.title)).length;
     setSavingMode(analyzeAfter ? 'analyze' : 'save');
     try {
-      await onAddChapters(payload, { analyzeAfter });
+      await onAddChapters(payload, {
+        analyzeAfter,
+        position: insertPosition,
+        shiftChapterTitles:
+          insertPosition === 'front' && shiftExistingTitles && numberedPayloadCount > 0,
+      });
     } catch (err) {
       setError(err.message || 'Failed to add chapter(s).');
       setSavingMode('');
@@ -249,10 +293,19 @@ export function AddChapterModal({
   const previewNewChapters = showingReviewList
     ? parsedList.map((ch, idx) => ({
         ...ch,
-        chapter_number: existingChapters.length + idx + 1,
+        chapter_number: insertPosition === 'front' ? idx + 1 : existingChapters.length + idx + 1,
       }))
     : [];
-  const previewAllChapters = [...existingChapters, ...previewNewChapters];
+  const previewAllChapters =
+    insertPosition === 'front'
+      ? [
+          ...previewNewChapters,
+          ...existingChapters.map((ch, idx) => ({
+            ...ch,
+            chapter_number: (Number(ch.chapter_number) || idx + 1) + previewNewChapters.length,
+          })),
+        ]
+      : [...existingChapters, ...previewNewChapters];
   const reviewTotalWords = showingReviewList
     ? parsedList.reduce((acc, ch) => acc + countWords(ch.raw_text), 0)
     : 0;
@@ -334,7 +387,7 @@ export function AddChapterModal({
               </span>
 
               <div className="review-chapter-actions">
-                {existingChapters.length === 0 && idx === 0 && (
+                {(existingChapters.length === 0 || insertPosition === 'front') && idx === 0 && (
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
@@ -485,6 +538,84 @@ export function AddChapterModal({
         </div>
 
         <div className="modal-body">
+          {existingChapters.length > 0 && (
+            <div className="detection-mode-panel compact" style={{ marginBottom: 4 }}>
+              <div className="detection-mode-label">Where to Add Chapters</div>
+              <div
+                className="detection-mode-options"
+                role="radiogroup"
+                aria-label="Chapter insert position"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  id="insert-pos-end"
+                  aria-checked={insertPosition === 'end'}
+                  disabled={busy}
+                  className={`detection-mode-card ${insertPosition === 'end' ? 'active' : ''}`}
+                  onClick={() => handleChangeInsertPosition('end')}
+                >
+                  <div>
+                    <div className="detection-mode-title">Add to End</div>
+                    <div className="detection-mode-desc">
+                      Append after{' '}
+                      <strong>
+                        {existingChapters[existingChapters.length - 1]?.title ||
+                          `Chapter ${existingChapters.length}`}
+                      </strong>{' '}
+                      (starting at Ch. {endChapterNumber}).
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  role="radio"
+                  id="insert-pos-front"
+                  aria-checked={insertPosition === 'front'}
+                  disabled={busy}
+                  className={`detection-mode-card ${insertPosition === 'front' ? 'active' : ''}`}
+                  onClick={() => handleChangeInsertPosition('front')}
+                >
+                  <div>
+                    <div className="detection-mode-title">Insert at Front</div>
+                    <div className="detection-mode-desc">
+                      Insert before{' '}
+                      <strong>{existingChapters[0]?.title || 'Chapter 1'}</strong> and shift
+                      existing chapter numbers forward automatically.
+                    </div>
+                  </div>
+                </button>
+              </div>
+
+              {insertPosition === 'front' && (
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: '0.82rem',
+                    color: 'var(--ink-secondary)',
+                    cursor: 'pointer',
+                    marginTop: 2,
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={shiftExistingTitles}
+                    disabled={busy}
+                    onChange={(e) => setShiftExistingTitles(e.target.checked)}
+                  />
+                  <span>
+                    Also shift existing <code>Chapter N</code> titles forward when inserting
+                    numbered chapters (leave unchecked for a Prologue or if existing titles already
+                    have their final numbers).
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
+
           <div className="ingest-tabs" style={{ marginBottom: 4 }}>
             <button
               type="button"
@@ -689,7 +820,7 @@ export function AddChapterModal({
               onClick={() => handleSubmit(false)}
             >
               {savingMode === 'save' ? <Loader2 size={15} className="spin" /> : <Plus size={15} />}
-              Add to Book
+              {insertPosition === 'front' ? 'Insert at Front' : 'Add to Book'}
             </button>
             <button
               type="button"
@@ -703,7 +834,7 @@ export function AddChapterModal({
               ) : (
                 <Sparkles size={15} />
               )}
-              Add &amp; Analyze Now
+              {insertPosition === 'front' ? 'Insert & Analyze Now' : 'Add & Analyze Now'}
             </button>
           </div>
         </div>

@@ -327,7 +327,7 @@ export function createBooksRouter({ supabaseService }) {
     }
   });
 
-  // POST /api/books/:bookId/chapters — Append one or more chapters to an existing book
+  // POST /api/books/:bookId/chapters — Append or prepend one or more chapters to an existing book
   router.post('/:bookId/chapters', async (req, res, next) => {
     try {
       const db = supabaseService.requireClient();
@@ -364,11 +364,21 @@ export function createBooksRouter({ supabaseService }) {
         return res.status(400).json({ error: 'Provide at least one non-empty chapter.' });
       }
 
-      const { data: existingChapters, error: existingErr } = await db
-        .from('chapters')
-        .select('chapter_number')
-        .eq('book_id', bookId)
-        .order('chapter_number', { ascending: false });
+      const position = req.body?.position === 'front' ? 'front' : 'end';
+      const shiftChapterTitles = Boolean(req.body?.shiftChapterTitles);
+      const isSpecialTitle = (t) =>
+        /^(prologue|opening\s*\/\s*prologue|preface|foreword|overture|epilogue|afterword|interlude)\b/i.test(
+          String(t || '').trim()
+        );
+
+      const { data: existingChapters, error: existingErr } = await fetchAllRows(() =>
+        db
+          .from('chapters')
+          .select('*')
+          .eq('book_id', bookId)
+          .order('chapter_number', { ascending: true })
+          .order('id', { ascending: true })
+      );
 
       if (existingErr) {
         return res.status(500).json({
@@ -376,9 +386,260 @@ export function createBooksRouter({ supabaseService }) {
         });
       }
 
+      if (position === 'front' && existingChapters && existingChapters.length > 0) {
+        const shiftOffset = cleaned.length;
+        const numberedInsertedCount = cleaned.filter(
+          (ch) => !isSpecialTitle(ch.title)
+        ).length;
+
+        const shiftNumericKeysObj = (obj) => {
+          if (!obj || typeof obj !== 'object') return obj;
+          const next = {};
+          for (const [key, val] of Object.entries(obj)) {
+            const parsedNum = Number.parseInt(key, 10);
+            if (String(parsedNum) === String(key).trim() && Number.isFinite(parsedNum)) {
+              next[String(parsedNum + shiftOffset)] = val;
+            } else {
+              next[key] = val;
+            }
+          }
+          return next;
+        };
+
+        const shiftAdditionalNamesChapters = (list) => {
+          if (!Array.isArray(list)) return list;
+          return list.map((entry) => {
+            if (!entry || typeof entry !== 'object') return entry;
+            const next = { ...entry };
+            if (Number.isFinite(Number(next.firstChapterNumber))) {
+              next.firstChapterNumber = Number(next.firstChapterNumber) + shiftOffset;
+            }
+            if (Number.isFinite(Number(next.formerFromChapter))) {
+              next.formerFromChapter = Number(next.formerFromChapter) + shiftOffset;
+            }
+            return next;
+          });
+        };
+
+        const shiftTitleIfNumbered = (rawTitle) => {
+          const trimmed = String(rawTitle || '').trim();
+          if (!shiftChapterTitles || numberedInsertedCount <= 0 || isSpecialTitle(trimmed)) {
+            return trimmed;
+          }
+          const match = trimmed.match(/^(?:chapter|ch\.?)\s+(\d+)(?:\s*([:\-–—.])\s*(.+))?$/i);
+          if (!match) return trimmed;
+          const nextNum = Number.parseInt(match[1], 10) + numberedInsertedCount;
+          const subtitle = match[3] ? match[3].trim() : '';
+          return subtitle ? `Chapter ${nextNum}: ${subtitle}` : `Chapter ${nextNum}`;
+        };
+
+        const shiftedTitleByOldNum = new Map();
+
+        // 1. Shift existing chapters in descending order to avoid unique (book_id, chapter_number) collisions
+        const descChapters = [...existingChapters].sort(
+          (a, b) => Number(b.chapter_number) - Number(a.chapter_number)
+        );
+        for (const ch of descChapters) {
+          const oldNum = Number(ch.chapter_number);
+          const nextNum = oldNum + shiftOffset;
+          const nextTitle = shiftTitleIfNumbered(ch.title);
+          shiftedTitleByOldNum.set(oldNum, nextTitle);
+
+          const updates = {
+            chapter_number: nextNum,
+            ...(nextTitle !== ch.title ? { title: nextTitle } : {}),
+          };
+          if (ch.analysis_json && typeof ch.analysis_json === 'object') {
+            updates.analysis_json = {
+              ...ch.analysis_json,
+              ...(Array.isArray(ch.analysis_json.characters)
+                ? {
+                    characters: ch.analysis_json.characters.map((c) => ({
+                      ...c,
+                      additionalNames: shiftAdditionalNamesChapters(c.additionalNames),
+                    })),
+                  }
+                : {}),
+            };
+          }
+
+          const { error: shiftChapErr } = await db
+            .from('chapters')
+            .update(updates)
+            .eq('id', ch.id);
+          if (shiftChapErr) {
+            return res.status(500).json({
+              error: formatSupabaseError(shiftChapErr, supabaseService.schema),
+            });
+          }
+        }
+
+        // 2. Shift plot_grid_cells in descending order to avoid unique (book_id, chapter_number, plot_column_name) collisions
+        const { data: existingCells, error: cellsErr } = await fetchAllRows(() =>
+          db
+            .from('plot_grid_cells')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('chapter_number', { ascending: false })
+            .order('id', { ascending: true })
+        );
+        if (cellsErr) {
+          return res.status(500).json({
+            error: formatSupabaseError(cellsErr, supabaseService.schema),
+          });
+        }
+        const descCells = [...(existingCells || [])].sort(
+          (a, b) => Number(b.chapter_number) - Number(a.chapter_number)
+        );
+        for (const cell of descCells) {
+          const { error: shiftCellErr } = await db
+            .from('plot_grid_cells')
+            .update({ chapter_number: Number(cell.chapter_number) + shiftOffset })
+            .eq('id', cell.id);
+          if (shiftCellErr) {
+            return res.status(500).json({
+              error: formatSupabaseError(shiftCellErr, supabaseService.schema),
+            });
+          }
+        }
+
+        // 3. Shift entity chapter references in descending order (to prevent Chapter N Setting/Plot Scene name collisions)
+        const { data: existingEntities, error: entErr } = await fetchAllRows(() =>
+          db
+            .from('entities')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('first_chapter_number', { ascending: false })
+            .order('id', { ascending: true })
+        );
+        if (entErr) {
+          return res.status(500).json({
+            error: formatSupabaseError(entErr, supabaseService.schema),
+          });
+        }
+        const descEntities = [...(existingEntities || [])].sort(
+          (a, b) =>
+            Number(b.metadata_json?.chapterNumber ?? b.first_chapter_number) -
+            Number(a.metadata_json?.chapterNumber ?? a.first_chapter_number)
+        );
+        for (const ent of descEntities) {
+          const nextFirst = Number(ent.first_chapter_number) + shiftOffset;
+          let nextName = ent.name;
+          if (ent.entity_type === 'setting') {
+            const m = String(ent.name || '').match(/^Chapter (\d+) Setting$/i);
+            if (m) nextName = `Chapter ${Number.parseInt(m[1], 10) + shiftOffset} Setting`;
+          } else if (ent.entity_type === 'plot_scene') {
+            const m = String(ent.name || '').match(/^Chapter (\d+) Plot Scene$/i);
+            if (m) nextName = `Chapter ${Number.parseInt(m[1], 10) + shiftOffset} Plot Scene`;
+          } else if (ent.entity_type === 'character_variant') {
+            const m = String(ent.name || '').match(/^(.+) \(Ch\. (\d+)\+\)$/);
+            if (m) nextName = `${m[1]} (Ch. ${Number.parseInt(m[2], 10) + shiftOffset}+)`;
+          }
+
+          const meta =
+            ent.metadata_json && typeof ent.metadata_json === 'object' ? { ...ent.metadata_json } : {};
+          if (Number.isFinite(Number(meta.chapterNumber))) {
+            const oldChNum = Number(meta.chapterNumber);
+            meta.chapterNumber = oldChNum + shiftOffset;
+            if (shiftedTitleByOldNum.has(oldChNum)) {
+              meta.chapterTitle = shiftedTitleByOldNum.get(oldChNum);
+            }
+          }
+          if (Number.isFinite(Number(meta.effectiveFromChapter))) {
+            meta.effectiveFromChapter = Number(meta.effectiveFromChapter) + shiftOffset;
+          }
+          if (Array.isArray(meta.appearances)) {
+            meta.appearances = meta.appearances.map((n) => Number(n) + shiftOffset);
+          }
+          if (meta.chapterSynopses) {
+            meta.chapterSynopses = shiftNumericKeysObj(meta.chapterSynopses);
+          }
+          if (meta.chapterNotes) {
+            meta.chapterNotes = shiftNumericKeysObj(meta.chapterNotes);
+          }
+          if (Array.isArray(meta.additionalNames)) {
+            meta.additionalNames = shiftAdditionalNamesChapters(meta.additionalNames);
+          }
+
+          const { error: shiftEntErr } = await db
+            .from('entities')
+            .update({
+              first_chapter_number: nextFirst,
+              ...(nextName !== ent.name ? { name: nextName } : {}),
+              metadata_json: meta,
+            })
+            .eq('id', ent.id);
+          if (shiftEntErr) {
+            return res.status(500).json({
+              error: formatSupabaseError(shiftEntErr, supabaseService.schema),
+            });
+          }
+        }
+
+        // 4. Insert the new chapters at 1..shiftOffset
+        const frontRows = cleaned.map((ch, idx) => ({
+          book_id: bookId,
+          chapter_number: idx + 1,
+          title: ch.title || `Chapter ${idx + 1}`,
+          raw_text: ch.raw_text,
+          status: 'pending',
+        }));
+
+        const { data: insertedChapters, error: insertErr } = await db
+          .from('chapters')
+          .insert(frontRows)
+          .select('*')
+          .order('chapter_number', { ascending: true });
+
+        if (insertErr) {
+          return res.status(500).json({
+            error: formatSupabaseError(insertErr, supabaseService.schema),
+          });
+        }
+
+        const [
+          { data: allChapters },
+          { data: allEntities },
+          { data: allPlotCells },
+        ] = await Promise.all([
+          fetchAllRows(() =>
+            db
+              .from('chapters')
+              .select('*')
+              .eq('book_id', bookId)
+              .order('chapter_number', { ascending: true })
+              .order('id', { ascending: true })
+          ),
+          fetchAllRows(() =>
+            db
+              .from('entities')
+              .select('*')
+              .eq('book_id', bookId)
+              .order('first_chapter_number', { ascending: true })
+              .order('id', { ascending: true })
+          ),
+          fetchAllRows(() =>
+            db
+              .from('plot_grid_cells')
+              .select('*')
+              .eq('book_id', bookId)
+              .order('chapter_number', { ascending: true })
+              .order('id', { ascending: true })
+          ),
+        ]);
+
+        return res.status(201).json({
+          position: 'front',
+          chapters: insertedChapters || [],
+          allChapters: allChapters || [],
+          entities: allEntities || [],
+          plotGridCells: allPlotCells || [],
+        });
+      }
+
       const maxNumber =
         existingChapters && existingChapters.length > 0
-          ? Number(existingChapters[0].chapter_number) || 0
+          ? Number(existingChapters[existingChapters.length - 1].chapter_number) || 0
           : 0;
 
       const rowsToInsert = cleaned.map((ch, idx) => {
@@ -404,7 +665,10 @@ export function createBooksRouter({ supabaseService }) {
         });
       }
 
-      res.status(201).json({ chapters: insertedChapters || [] });
+      res.status(201).json({
+        position: 'end',
+        chapters: insertedChapters || [],
+      });
     } catch (err) {
       next(err);
     }

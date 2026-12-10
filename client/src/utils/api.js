@@ -45,10 +45,10 @@ export const api = {
     });
   },
 
-  addChapters(bookId, chapters) {
+  addChapters(bookId, chapters, { position = 'end', shiftChapterTitles = false } = {}) {
     return requestJson(`/api/books/${encodeURIComponent(bookId)}/chapters`, {
       method: 'POST',
-      body: JSON.stringify({ chapters }),
+      body: JSON.stringify({ chapters, position, shiftChapterTitles }),
     });
   },
 

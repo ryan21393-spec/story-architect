@@ -122,6 +122,26 @@ function createMockSupabaseService() {
             const matched = [];
             for (const row of store) {
               if (matchFilters(row, state.filters)) {
+                const candidate = { ...row, ...state.payload };
+                if (tableName === 'chapters' && state.payload.chapter_number !== undefined) {
+                  const dupChap = store.find(
+                    (other) =>
+                      other.id !== row.id &&
+                      other.book_id === candidate.book_id &&
+                      Number(other.chapter_number) === Number(candidate.chapter_number)
+                  );
+                  if (dupChap) {
+                    resolve({
+                      data: null,
+                      error: {
+                        code: '23505',
+                        message:
+                          'duplicate key value violates unique constraint "idx_story_architect_chapters_book_num"',
+                      },
+                    });
+                    return;
+                  }
+                }
                 Object.assign(row, state.payload);
                 matched.push({ ...row });
               }
@@ -803,6 +823,99 @@ test('PATCH /api/books/:bookId updates book title cleanly and rejects blank titl
     assert.equal(renamed.book.title, 'Tuck Everlasting');
   });
 });
+
+test('POST /api/books/:bookId/chapters with position="front" prepends chapters and shifts existing chapters, titles, entities, and plot cells', async () => {
+  const mockSupabase = createMockSupabaseService();
+  const mockGemini = createMockGeminiService();
+  const app = createApp({
+    config: {
+      nodeEnv: 'test',
+      supabaseSchema: 'story_architect',
+      supabaseBucketName: 'story-assets',
+      missingEnvVars: [],
+    },
+    supabaseService: mockSupabase,
+    geminiService: mockGemini,
+  });
+
+  await withServer(app, async (baseUrl) => {
+    const createRes = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'The Ashpoint Signal',
+        chapters: [
+          { title: 'Chapter 1: First Flash', raw_text: 'Rain lashed the lantern glass.' },
+          { title: 'Chapter 2: The Logbook', raw_text: 'Morning revealed footprints on the quay.' },
+        ],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    const bookId = created.book.id;
+
+    // Analyze existing Chapter 1 before inserting new chapters at the front
+    const ch1Res = await fetch(`${baseUrl}/api/analyze-chapter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookId, chapterId: created.chapters[0].id }),
+    });
+    assert.equal(ch1Res.status, 200);
+
+    // Prepend 2 new chapters at the front with shiftChapterTitles=true
+    const prependRes = await fetch(`${baseUrl}/api/books/${bookId}/chapters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        position: 'front',
+        shiftChapterTitles: true,
+        chapters: [
+          { title: 'Chapter 1: Before the Storm', raw_text: 'Weeks earlier in the harbor.' },
+          { title: 'Chapter 2: The Warning', raw_text: 'A telegram arrived at dusk.' },
+        ],
+      }),
+    });
+    assert.equal(prependRes.status, 201);
+    const prepended = await prependRes.json();
+    assert.equal(prepended.position, 'front');
+    assert.equal(prepended.chapters.length, 2);
+    assert.deepEqual(
+      prepended.allChapters.map((c) => ({ num: c.chapter_number, title: c.title })),
+      [
+        { num: 1, title: 'Chapter 1: Before the Storm' },
+        { num: 2, title: 'Chapter 2: The Warning' },
+        { num: 3, title: 'Chapter 3: First Flash' },
+        { num: 4, title: 'Chapter 4: The Logbook' },
+      ]
+    );
+
+    // Existing Clara Vance, Chapter 1 Setting/Plot Scene, and Plot Grid cell must now be at chapter 3
+    const clara = prepended.entities.find(
+      (e) => e.entity_type === 'character' && e.name === 'Clara Vance'
+    );
+    assert.equal(clara.first_chapter_number, 3);
+    assert.deepEqual(clara.metadata_json.appearances, [3]);
+
+    const shiftedSetting = prepended.entities.find((e) => e.entity_type === 'setting');
+    assert.equal(shiftedSetting.name, 'Chapter 3 Setting');
+    assert.equal(shiftedSetting.first_chapter_number, 3);
+    assert.equal(shiftedSetting.metadata_json.chapterNumber, 3);
+
+    assert.ok(prepended.plotGridCells.every((c) => c.chapter_number === 3));
+
+    // Analyzing the newly inserted Chapter 1 must succeed without colliding on Chapter 1 Setting
+    const analyzeNewCh1 = await fetch(`${baseUrl}/api/analyze-chapter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookId, chapterId: prepended.chapters[0].id }),
+    });
+    assert.equal(analyzeNewCh1.status, 200);
+    const ch1Analyzed = await analyzeNewCh1.json();
+    assert.ok(ch1Analyzed.entities.some((e) => e.entity_type === 'setting' && e.name === 'Chapter 1 Setting'));
+    assert.ok(ch1Analyzed.entities.some((e) => e.entity_type === 'setting' && e.name === 'Chapter 3 Setting'));
+  });
+});
+
 
 
 

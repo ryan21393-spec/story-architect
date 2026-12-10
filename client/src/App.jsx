@@ -261,14 +261,30 @@ export default function App() {
   };
 
   const handleAddChapters = useCallback(
-    async (newChaptersPayload, { analyzeAfter = false } = {}) => {
+    async (
+      newChaptersPayload,
+      { analyzeAfter = false, position = 'end', shiftChapterTitles = false } = {}
+    ) => {
       if (!activeBook?.id) return;
-      const data = await api.addChapters(activeBook.id, newChaptersPayload);
+      const data = await api.addChapters(activeBook.id, newChaptersPayload, {
+        position,
+        shiftChapterTitles,
+      });
       const inserted = data.chapters || [];
-      if (inserted.length > 0) {
+      if (Array.isArray(data.allChapters)) {
+        setChapters(data.allChapters);
+      } else if (inserted.length > 0) {
         setChapters((prev) =>
           [...prev, ...inserted].sort((a, b) => a.chapter_number - b.chapter_number)
         );
+      }
+      if (Array.isArray(data.entities)) {
+        setEntities(data.entities);
+      }
+      if (Array.isArray(data.plotGridCells)) {
+        setPlotGridCells(data.plotGridCells);
+      }
+      if (inserted.length > 0) {
         setSelectedChapterId(inserted[0].id);
         setActiveView('chapter');
       }
