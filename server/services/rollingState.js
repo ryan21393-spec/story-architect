@@ -464,12 +464,51 @@ export function reconcileChapterAnalysis({
       ? cleanLabel(rawChar?.visualTransformationReason || 'Visual appearance changed in this chapter.')
       : '';
 
+    const prevTraitFirst =
+      prevMeta.traitFirstChapters && typeof prevMeta.traitFirstChapters === 'object'
+        ? prevMeta.traitFirstChapters
+        : {};
+    const traitFirstChapters = {};
+    for (const prevTrait of Array.isArray(prevMeta.traits) ? prevMeta.traits : []) {
+      const tKey = normalizeKey(prevTrait);
+      if (!tKey) continue;
+      const recorded = Number(prevTraitFirst[tKey]);
+      traitFirstChapters[tKey] =
+        Number.isFinite(recorded) && recorded > 0
+          ? recorded
+          : Number(existing?.first_chapter_number) || chapterNumber;
+    }
+    for (const [rawKey, chNum] of Object.entries(prevTraitFirst)) {
+      const tKey = normalizeKey(rawKey);
+      const num = Number(chNum);
+      if (tKey && Number.isFinite(num) && num > 0) {
+        traitFirstChapters[tKey] =
+          traitFirstChapters[tKey] !== undefined
+            ? Math.min(traitFirstChapters[tKey], num)
+            : num;
+      }
+    }
+    for (const trait of traits) {
+      const tKey = normalizeKey(trait);
+      if (!tKey) continue;
+      traitFirstChapters[tKey] =
+        traitFirstChapters[tKey] !== undefined
+          ? Math.min(traitFirstChapters[tKey], chapterNumber)
+          : chapterNumber;
+    }
+
+    const traitDetails = traits.map((trait) => ({
+      trait,
+      firstChapterNumber: traitFirstChapters[normalizeKey(trait)] ?? chapterNumber,
+    }));
+
     const normalizedChar = {
       canonicalName,
       isNew,
       nameEtymologyAndMeaning: cleanLabel(rawChar?.nameEtymologyAndMeaning || ''),
       additionalNames: knownNamesUpToChapter,
       traitsAndCharacteristics: traits,
+      traitDetails,
       chapterSynopsis: cleanLabel(rawChar?.chapterSynopsis || ''),
       hasVisualTransformation,
       visualTransformationReason,
@@ -479,9 +518,15 @@ export function reconcileChapterAnalysis({
 
     const prevAppearances = Array.isArray(prevMeta.appearances) ? prevMeta.appearances : [];
     const appearances = Array.from(new Set([...prevAppearances, chapterNumber])).sort((a, b) => a - b);
-    const mergedTraits = Array.from(
-      new Set([...(Array.isArray(prevMeta.traits) ? prevMeta.traits : []), ...traits])
-    );
+    const mergedTraits = [];
+    const seenTraitKeys = new Set();
+    for (const trait of [...(Array.isArray(prevMeta.traits) ? prevMeta.traits : []), ...traits]) {
+      const tKey = normalizeKey(trait);
+      if (tKey && !seenTraitKeys.has(tKey)) {
+        seenTraitKeys.add(tKey);
+        mergedTraits.push(cleanLabel(trait));
+      }
+    }
     const chapterSynopses = {
       ...(prevMeta.chapterSynopses || {}),
       [chapterNumber]: normalizedChar.chapterSynopsis,
@@ -502,6 +547,7 @@ export function reconcileChapterAnalysis({
           normalizedChar.nameEtymologyAndMeaning || prevMeta.nameEtymologyAndMeaning || '',
         additionalNames: mergedAdditionalNames,
         traits: mergedTraits,
+        traitFirstChapters,
         appearances,
         chapterSynopses,
         latestSynopsis: normalizedChar.chapterSynopsis,

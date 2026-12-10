@@ -3,6 +3,7 @@ import { Compass, MapPin, Package, Search, Trophy, Users } from 'lucide-react';
 import { VisualCard } from '../components/VisualCard.jsx';
 import { AdditionalNamesSection } from '../components/AdditionalNamesSection.jsx';
 import { getChapterDisplayInfo } from '../utils/chapterSplitter.js';
+import { resolveTraitEntries } from '../utils/characterTraits.js';
 import {
   getAchievementClassModifier,
   isDungeonCrawlerCarlBook,
@@ -280,15 +281,34 @@ export function EntityIndexView({
                   <AdditionalNamesSection additionalNames={meta.additionalNames} />
                 )}
 
-                {Array.isArray(meta.traits) && meta.traits.length > 0 && (
-                  <div className="traits-row">
-                    {meta.traits.map((trait, idx) => (
-                      <span key={idx} className="trait-chip">
-                        {trait}
-                      </span>
-                    ))}
-                  </div>
-                )}
+                {Array.isArray(meta.traits) && meta.traits.length > 0 && (() => {
+                  const traitEntries = resolveTraitEntries({
+                    traits: meta.traits,
+                    entity,
+                    canonicalName: entity.name,
+                    chapters,
+                  });
+                  return (
+                    <div className="traits-row">
+                      {traitEntries.map((entry, idx) => (
+                        <span
+                          key={idx}
+                          className="trait-chip"
+                          title={
+                            entry.chapterLabel
+                              ? `First revealed in ${entry.chapterLabel}`
+                              : undefined
+                          }
+                        >
+                          <span>{entry.trait}</span>
+                          {entry.chapterLabel && (
+                            <span className="trait-first-chapter">{entry.chapterLabel}</span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 {(meta.latestSynopsis ||
                   meta.significance ||

@@ -843,12 +843,27 @@
 }
 
 .trait-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 0.76rem;
-  padding: 3px 9px;
+  padding: 3px 8px 3px 10px;
   border-radius: var(--radius-full);
   background: var(--bg-subtle);
   color: var(--ink-secondary);
   border: 1px solid var(--border-subtle);
+}
+
+.trait-first-chapter {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  padding: 0 6px;
+  line-height: 1.45;
 }
 
 .visual-card-prose {

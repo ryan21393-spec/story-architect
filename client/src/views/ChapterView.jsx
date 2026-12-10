@@ -27,6 +27,7 @@ import {
   isPrologueTitle,
 } from '../utils/chapterSplitter.js';
 import { buildChapterAdditionalNames } from '../utils/additionalNames.js';
+import { resolveTraitEntries } from '../utils/characterTraits.js';
 import {
   getAchievementClassModifier,
   isDungeonCrawlerCarlBook,
@@ -557,6 +558,15 @@ export function ChapterView({
                       ? `Ch. ${baseEntity.first_chapter_number}`
                       : undefined;
 
+                  const traitEntries = resolveTraitEntries({
+                    traits: ch.traitsAndCharacteristics,
+                    traitDetails: ch.traitDetails,
+                    entity: baseEntity,
+                    canonicalName: ch.canonicalName,
+                    chapters,
+                    maxChapterNumber: chapter.chapter_number,
+                  });
+
                   return (
                     <VisualCard
                       key={activeEntity?.id || `${chapter.id}-${ch.canonicalName}`}
@@ -601,11 +611,22 @@ export function ChapterView({
                         viewChapterNumber={chapter.chapter_number}
                       />
 
-                      {ch.traitsAndCharacteristics?.length > 0 && (
+                      {traitEntries.length > 0 && (
                         <div className="traits-row">
-                          {ch.traitsAndCharacteristics.map((trait, idx) => (
-                            <span key={idx} className="trait-chip">
-                              {trait}
+                          {traitEntries.map((entry, idx) => (
+                            <span
+                              key={idx}
+                              className="trait-chip"
+                              title={
+                                entry.chapterLabel
+                                  ? `First revealed in ${entry.chapterLabel}`
+                                  : undefined
+                              }
+                            >
+                              <span>{entry.trait}</span>
+                              {entry.chapterLabel && (
+                                <span className="trait-first-chapter">{entry.chapterLabel}</span>
+                              )}
                             </span>
                           ))}
                         </div>

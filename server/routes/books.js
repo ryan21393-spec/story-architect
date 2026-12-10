@@ -457,6 +457,18 @@ export function createBooksRouter({ supabaseService }) {
                     characters: ch.analysis_json.characters.map((c) => ({
                       ...c,
                       additionalNames: shiftAdditionalNamesChapters(c.additionalNames),
+                      ...(Array.isArray(c.traitDetails)
+                        ? {
+                            traitDetails: c.traitDetails.map((td) =>
+                              td && Number.isFinite(Number(td.firstChapterNumber))
+                                ? {
+                                    ...td,
+                                    firstChapterNumber: Number(td.firstChapterNumber) + shiftOffset,
+                                  }
+                                : td
+                            ),
+                          }
+                        : {}),
                     })),
                   }
                 : {}),
@@ -559,6 +571,14 @@ export function createBooksRouter({ supabaseService }) {
           }
           if (Array.isArray(meta.additionalNames)) {
             meta.additionalNames = shiftAdditionalNamesChapters(meta.additionalNames);
+          }
+          if (meta.traitFirstChapters && typeof meta.traitFirstChapters === 'object') {
+            const nextTraitMap = {};
+            for (const [k, v] of Object.entries(meta.traitFirstChapters)) {
+              const num = Number(v);
+              nextTraitMap[k] = Number.isFinite(num) ? num + shiftOffset : v;
+            }
+            meta.traitFirstChapters = nextTraitMap;
           }
 
           const { error: shiftEntErr } = await db

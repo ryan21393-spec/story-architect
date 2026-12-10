@@ -709,5 +709,85 @@ test('reconcileChapterAnalysis extracts achievements and achievement entities st
   );
 });
 
+test('reconcileChapterAnalysis tracks traitFirstChapters and traitDetails across chapters', () => {
+  const ch1 = reconcileChapterAnalysis({
+    previousRollingState: undefined,
+    existingEntities: [],
+    rawAnalysis: {
+      summaryAndSetting: { chapterSummary: 'Ch 1' },
+      plotAndConflict: { keyEvents: [], centralConflict: 'Conflict 1' },
+      characters: [
+        {
+          canonicalName: 'Jesse Tuck',
+          isNew: true,
+          traitsAndCharacteristics: ['Carefree', 'Adventurous'],
+          chapterSynopsis: 'Jesse sits beside the spring.',
+          visualPrompt: 'Young man in faded suspenders',
+        },
+      ],
+      importantLocations: [],
+      importantItems: [],
+      runningThemes: [],
+      plotGridUpdates: [],
+    },
+    chapterNumber: 1,
+    chapterTitle: 'Chapter 1',
+  });
+
+  const ch1CharEnt = ch1.entityUpserts.find((e) => e.entity_type === 'character');
+  assert.deepEqual(ch1CharEnt.metadata_json.traitFirstChapters, {
+    carefree: 1,
+    adventurous: 1,
+  });
+  assert.deepEqual(ch1.normalizedAnalysis.characters[0].traitDetails, [
+    { trait: 'Carefree', firstChapterNumber: 1 },
+    { trait: 'Adventurous', firstChapterNumber: 1 },
+  ]);
+
+  const ch4 = reconcileChapterAnalysis({
+    previousRollingState: ch1.nextRollingState,
+    existingEntities: [
+      {
+        id: 'ent-jesse',
+        entity_type: 'character',
+        name: 'Jesse Tuck',
+        first_chapter_number: 1,
+        metadata_json: ch1CharEnt.metadata_json,
+      },
+    ],
+    rawAnalysis: {
+      summaryAndSetting: { chapterSummary: 'Ch 4' },
+      plotAndConflict: { keyEvents: [], centralConflict: 'Conflict 4' },
+      characters: [
+        {
+          canonicalName: 'Jesse Tuck',
+          isNew: false,
+          traitsAndCharacteristics: ['Carefree', 'Protective'],
+          chapterSynopsis: 'Jesse warns Winnie about the spring.',
+          visualPrompt: 'Young man by the spring',
+        },
+      ],
+      importantLocations: [],
+      importantItems: [],
+      runningThemes: [],
+      plotGridUpdates: [],
+    },
+    chapterNumber: 4,
+    chapterTitle: 'Chapter 4',
+  });
+
+  const ch4CharEnt = ch4.entityUpserts.find((e) => e.entity_type === 'character');
+  assert.deepEqual(ch4CharEnt.metadata_json.traitFirstChapters, {
+    carefree: 1,
+    adventurous: 1,
+    protective: 4,
+  });
+  assert.deepEqual(ch4.normalizedAnalysis.characters[0].traitDetails, [
+    { trait: 'Carefree', firstChapterNumber: 1 },
+    { trait: 'Protective', firstChapterNumber: 4 },
+  ]);
+});
+
+
 
 
