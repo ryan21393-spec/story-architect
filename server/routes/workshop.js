@@ -377,6 +377,12 @@ export function createWorkshopRouter({
           error: 'Apps Script URL must start with https://script.google.com/macros/.',
         });
       }
+      if (/\/dev(?:$|\?)/i.test(targetUrl)) {
+        return res.status(400).json({
+          error:
+            'That looks like a /dev test URL. Open Deploy → Manage deployments and copy the Web app URL ending in /exec.',
+        });
+      }
 
       const documentTitle = [bookTitle, chapterLabel, noteTitle]
         .map((p) => String(p || '').trim())

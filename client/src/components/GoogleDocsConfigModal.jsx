@@ -41,6 +41,12 @@ export default function GoogleDocsConfigModal({ isOpen, onClose, onSaved }) {
       );
       return;
     }
+    if (cleanScriptUrl && /\/dev(?:$|\?)/i.test(cleanScriptUrl)) {
+      setValidationError(
+        'That is a /dev test URL. Copy the Web app URL ending in /exec from Deploy → Manage deployments.'
+      );
+      return;
+    }
 
     setValidationError('');
     setStoredAppsScriptUrl(cleanScriptUrl);
@@ -147,12 +153,14 @@ export default function GoogleDocsConfigModal({ isOpen, onClose, onSaved }) {
                 in his Google account, delete the starter code, and paste the script below.
               </li>
               <li>
-                Click <strong>Deploy → New deployment → Select type: Web app</strong>.
+                Click the <strong>Deploy</strong> button (not Share) → <strong>New deployment</strong>{' '}
+                → gear icon → <strong>Web app</strong>.
               </li>
               <li>
-                Set <strong>Execute as: Me</strong> and <strong>Who has access: Anyone</strong>,
-                click <strong>Deploy</strong>, approve once, and paste the{' '}
-                <code>/exec</code> Web App URL below.
+                Set <strong>Execute as: Me</strong> and <strong>Who has access: Anyone</strong>{' '}
+                (exact option <em>Anyone</em>, not <em>Anyone with Google account</em>), click{' '}
+                <strong>Deploy</strong>, approve once, and paste the <code>/exec</code> Web app URL
+                below.
               </li>
             </ol>
 
