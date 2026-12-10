@@ -42,9 +42,11 @@ export function createApp({
       environment: config.nodeEnv,
       schema: config.supabaseSchema,
       bucket: config.supabaseBucketName,
+      googleClientId: config.googleClientId || '',
       configured: {
         supabase: supabaseService.configured,
         gemini: geminiService.configured,
+        googleDocs: Boolean(config.googleClientId),
       },
       missingEnvVars: config.missingEnvVars,
     });

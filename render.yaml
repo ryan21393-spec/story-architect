@@ -19,3 +19,5 @@ services:
         value: story-assets
       - key: SUPABASE_SCHEMA
         value: story_architect
+      - key: GOOGLE_CLIENT_ID
+        sync: false

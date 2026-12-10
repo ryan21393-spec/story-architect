@@ -26,6 +26,50 @@ export interface OpenNoteInGoogleDocsResult {
 export const FALLBACK_TOAST_MESSAGE =
   'Note copied with formatting — press Ctrl+V (or Paste) in your new Google Doc.';
 
+const GOOGLE_CLIENT_ID_STORAGE_KEY = 'story_architect_google_client_id';
+let runtimeGoogleClientId = '';
+
+export function setRuntimeGoogleClientId(clientId?: string): void {
+  runtimeGoogleClientId = String(clientId || '').trim();
+}
+
+export function getStoredGoogleClientId(): string {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return String(window.localStorage.getItem(GOOGLE_CLIENT_ID_STORAGE_KEY) || '').trim();
+    }
+  } catch {
+    // Ignore storage access failures in private/sandboxed contexts
+  }
+  return '';
+}
+
+export function setStoredGoogleClientId(clientId: string): void {
+  const clean = String(clientId || '').trim();
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (clean) {
+        window.localStorage.setItem(GOOGLE_CLIENT_ID_STORAGE_KEY, clean);
+      } else {
+        window.localStorage.removeItem(GOOGLE_CLIENT_ID_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage access failures
+  }
+}
+
+export function getConfiguredGoogleClientId(): string {
+  const metaEnv = (
+    import.meta as unknown as { env?: Record<string, string | undefined> }
+  )?.env;
+  return (
+    String(metaEnv?.VITE_GOOGLE_CLIENT_ID || '').trim() ||
+    runtimeGoogleClientId ||
+    getStoredGoogleClientId()
+  );
+}
+
 function escapeHtml(text: string): string {
   return String(text || '')
     .replace(/&/g, '&amp;')
@@ -66,7 +110,7 @@ export function buildDocumentTitle({
   return parts.join(' - ') || 'Workshop Note';
 }
 
-export function markdownToSemanticHtml({
+export function markdownToHtmlFragment({
   bookTitle,
   chapterLabel,
   persona,
@@ -171,11 +215,24 @@ export function markdownToSemanticHtml({
     htmlBlocks.push(`<p>${formatInlineHtml(paraLines.join(' '))}</p>`);
   }
 
+  return htmlBlocks.join('\n');
+}
+
+export function markdownToSemanticHtml(
+  params: {
+    bookTitle?: string;
+    chapterLabel?: string;
+    persona?: string;
+    noteTitle: string;
+    markdownContent: string;
+  }
+): string {
+  const bodyHtml = markdownToHtmlFragment(params);
   return [
     '<!DOCTYPE html>',
     '<html lang="en">',
     '<head><meta charset="utf-8" /></head>',
-    `<body>${htmlBlocks.join('\n')}</body>`,
+    `<body>${bodyHtml}</body>`,
     '</html>',
   ].join('\n');
 }
@@ -257,7 +314,11 @@ async function defaultRequestGoogleAccessToken(clientId: string): Promise<string
           initTokenClient: (config: {
             client_id: string;
             scope: string;
-            callback: (response: { access_token?: string; error?: string; error_description?: string }) => void;
+            callback: (response: {
+              access_token?: string;
+              error?: string;
+              error_description?: string;
+            }) => void;
             error_callback?: (error: { type?: string; message?: string }) => void;
           }) => { requestAccessToken: (overrideConfig?: { prompt?: string }) => void };
         };
@@ -293,13 +354,6 @@ async function defaultRequestGoogleAccessToken(clientId: string): Promise<string
   });
 }
 
-function getConfiguredGoogleClientId(): string {
-  const metaEnv = (
-    import.meta as unknown as { env?: Record<string, string | undefined> }
-  )?.env;
-  return String(metaEnv?.VITE_GOOGLE_CLIENT_ID || '').trim();
-}
-
 export async function openNoteInGoogleDocs({
   bookTitle,
   chapterLabel,
@@ -326,13 +380,21 @@ export async function openNoteInGoogleDocs({
     openWindowImpl ||
     (typeof window !== 'undefined' ? window.open.bind(window) : undefined);
 
-  const htmlDocument = markdownToSemanticHtml({
+  const htmlFragment = markdownToHtmlFragment({
     bookTitle,
     chapterLabel,
     persona,
     noteTitle,
     markdownContent: cleanMarkdown,
   });
+  const htmlDocument = [
+    '<!DOCTYPE html>',
+    '<html lang="en">',
+    '<head><meta charset="utf-8" /></head>',
+    `<body>${htmlFragment}</body>`,
+    '</html>',
+  ].join('\n');
+
   const plainText = buildPlainTextNote({
     bookTitle,
     chapterLabel,
@@ -341,7 +403,7 @@ export async function openNoteInGoogleDocs({
     markdownContent: cleanMarkdown,
   });
 
-  // Path 1: Direct Google Drive API upload when VITE_GOOGLE_CLIENT_ID is configured
+  // Path 1: Direct Google Drive API upload when a Google OAuth Client ID is configured
   if (resolvedClientId) {
     const requestToken = requestAccessTokenImpl || defaultRequestGoogleAccessToken;
     const accessToken = await requestToken(resolvedClientId);
@@ -402,21 +464,32 @@ export async function openNoteInGoogleDocs({
     };
   }
 
-  // Path 2: Instant zero-auth fallback when VITE_GOOGLE_CLIENT_ID is not set
+  // Path 2: Instant zero-auth fallback when no Google OAuth Client ID is set
   const clipboard =
     clipboardImpl || (typeof navigator !== 'undefined' ? navigator.clipboard : undefined);
   const ItemCtor =
     clipboardItemCtor || (typeof ClipboardItem !== 'undefined' ? ClipboardItem : undefined);
 
+  let copied = false;
   if (clipboard?.write && ItemCtor) {
-    const item = new ItemCtor({
-      'text/html': new Blob([htmlDocument], { type: 'text/html' }),
-      'text/plain': new Blob([plainText], { type: 'text/plain' }),
-    });
-    await clipboard.write([item]);
-  } else if (clipboard?.writeText) {
+    try {
+      const item = new ItemCtor({
+        'text/html': new Blob([htmlFragment], { type: 'text/html' }),
+        'text/plain': new Blob([plainText], { type: 'text/plain' }),
+      });
+      await clipboard.write([item]);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  }
+
+  if (!copied && clipboard?.writeText) {
     await clipboard.writeText(plainText);
-  } else {
+    copied = true;
+  }
+
+  if (!copied) {
     throw new Error('Clipboard access is unavailable in this browser.');
   }
 

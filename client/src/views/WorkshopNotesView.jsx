@@ -27,6 +27,8 @@ export default function WorkshopNotesView({
   book,
   chapters = [],
   notes = [],
+  googleDocsConfigured = false,
+  onOpenGoogleDocsConfig,
   onUpdateNote,
   onDeleteNote,
   onOpenDrawer,
@@ -235,6 +237,23 @@ export default function WorkshopNotesView({
             ))}
           </div>
 
+          {onOpenGoogleDocsConfig && (
+            <button
+              type="button"
+              id="notes-google-docs-config-btn"
+              className="btn btn-secondary workshop-action-btn"
+              onClick={onOpenGoogleDocsConfig}
+              title={
+                googleDocsConfigured
+                  ? 'Google OAuth Client ID configured for 1-click Google Docs creation'
+                  : 'Connect a Google OAuth Client ID to create pre-filled Google Docs automatically'
+              }
+            >
+              <FileText size={18} aria-hidden="true" />
+              <span>{googleDocsConfigured ? 'Docs Auto-Fill On' : 'Docs Auto-Fill Setup'}</span>
+            </button>
+          )}
+
           {onOpenDrawer && (
             <button
               type="button"
@@ -255,15 +274,26 @@ export default function WorkshopNotesView({
             <FileText size={20} aria-hidden="true" />
             <span>{toastMessage}</span>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary workshop-toast-dismiss"
-            onClick={() => setToastMessage('')}
-            aria-label="Dismiss notification"
-          >
-            <X size={18} aria-hidden="true" />
-            <span>Dismiss</span>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {!googleDocsConfigured && onOpenGoogleDocsConfig && (
+              <button
+                type="button"
+                className="btn btn-secondary workshop-toast-dismiss"
+                onClick={onOpenGoogleDocsConfig}
+              >
+                <span>Enable 1-Click Auto-Fill</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary workshop-toast-dismiss"
+              onClick={() => setToastMessage('')}
+              aria-label="Dismiss notification"
+            >
+              <X size={18} aria-hidden="true" />
+              <span>Dismiss</span>
+            </button>
+          </div>
         </div>
       )}
 

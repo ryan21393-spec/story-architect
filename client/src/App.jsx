@@ -16,6 +16,11 @@ import { AddChapterModal } from './components/AddChapterModal.jsx';
 import { ManageChaptersModal } from './components/ManageChaptersModal.jsx';
 import ForkWhatIfModal from './components/ForkWhatIfModal.jsx';
 import WorkshopArchitectDrawer from './components/WorkshopArchitectDrawer.jsx';
+import GoogleDocsConfigModal from './components/GoogleDocsConfigModal.jsx';
+import {
+  getConfiguredGoogleClientId,
+  setRuntimeGoogleClientId,
+} from './utils/openInGoogleDocs.ts';
 import { BookshelfView } from './views/BookshelfView.jsx';
 import { UploadView } from './views/UploadView.jsx';
 import { ChapterView } from './views/ChapterView.jsx';
@@ -35,6 +40,10 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showAddChapterModal, setShowAddChapterModal] = useState(false);
   const [showManageChaptersModal, setShowManageChaptersModal] = useState(false);
+  const [showGoogleDocsConfigModal, setShowGoogleDocsConfigModal] = useState(false);
+  const [googleDocsConfigured, setGoogleDocsConfigured] = useState(() =>
+    Boolean(getConfiguredGoogleClientId())
+  );
 
   // Active book state
   const [activeBook, setActiveBook] = useState(null);
@@ -71,7 +80,13 @@ export default function App() {
         api.getHealth().catch(() => null),
         api.listBooks().catch((err) => ({ __error: err.message })),
       ]);
-      if (healthRes) setHealth(healthRes);
+      if (healthRes) {
+        setHealth(healthRes);
+        if (healthRes.googleClientId) {
+          setRuntimeGoogleClientId(healthRes.googleClientId);
+        }
+        setGoogleDocsConfigured(Boolean(getConfiguredGoogleClientId()));
+      }
       if (booksRes?.__error) {
         setBooks([]);
         if (!healthRes || (healthRes.missingEnvVars || []).length === 0) {
@@ -806,6 +821,8 @@ export default function App() {
               book={activeBook}
               chapters={chapters}
               notes={workshopNotes}
+              googleDocsConfigured={googleDocsConfigured}
+              onOpenGoogleDocsConfig={() => setShowGoogleDocsConfigModal(true)}
               onUpdateNote={handleUpdateWorkshopNote}
               onDeleteNote={handleDeleteWorkshopNote}
               onOpenDrawer={
@@ -838,8 +855,16 @@ export default function App() {
           onToggleOpen={setWorkshopDrawerOpen}
           onGenerate={handleGenerateWorkshop}
           onSaveNote={handleSaveWorkshopNote}
+          googleDocsConfigured={googleDocsConfigured}
+          onOpenGoogleDocsConfig={() => setShowGoogleDocsConfigModal(true)}
         />
       )}
+
+      <GoogleDocsConfigModal
+        isOpen={showGoogleDocsConfigModal}
+        onClose={() => setShowGoogleDocsConfigModal(false)}
+        onSaved={() => setGoogleDocsConfigured(Boolean(getConfiguredGoogleClientId()))}
+      />
 
       {forkModalChapter && activeBook && (
         <ForkWhatIfModal

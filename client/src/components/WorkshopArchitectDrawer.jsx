@@ -74,6 +74,8 @@ export default function WorkshopArchitectDrawer({
   onToggleOpen,
   onGenerate,
   onSaveNote,
+  googleDocsConfigured = false,
+  onOpenGoogleDocsConfig,
 }) {
   const [persona, setPersona] = useState('olivia');
   const [actionType, setActionType] = useState('outline');
@@ -403,15 +405,26 @@ export default function WorkshopArchitectDrawer({
                 <FileText size={20} aria-hidden="true" />
                 <span>{docsToast}</span>
               </div>
-              <button
-                type="button"
-                className="btn btn-secondary workshop-toast-dismiss"
-                onClick={() => setDocsToast('')}
-                aria-label="Dismiss notification"
-              >
-                <X size={18} aria-hidden="true" />
-                <span>Dismiss</span>
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                {!googleDocsConfigured && onOpenGoogleDocsConfig && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary workshop-toast-dismiss"
+                    onClick={onOpenGoogleDocsConfig}
+                  >
+                    <span>Enable 1-Click Auto-Fill</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary workshop-toast-dismiss"
+                  onClick={() => setDocsToast('')}
+                  aria-label="Dismiss notification"
+                >
+                  <X size={18} aria-hidden="true" />
+                  <span>Dismiss</span>
+                </button>
+              </div>
             </div>
           )}
 

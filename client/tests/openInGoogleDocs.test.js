@@ -133,6 +133,7 @@ test('openNoteInGoogleDocs copies rich text and opens docs.new when VITE_GOOGLE_
   const writtenHtml = await writtenItem.data['text/html'].text();
   assert.match(writtenHtml, /<h2>Scene Beats<\/h2>/);
   assert.match(writtenHtml, /<strong>Envoy<\/strong>/);
+  assert.doesNotMatch(writtenHtml, /<!DOCTYPE html>/);
   assert.deepEqual(openedWindows, [
     {
       url: 'https://docs.new',
@@ -141,3 +142,44 @@ test('openNoteInGoogleDocs copies rich text and opens docs.new when VITE_GOOGLE_
     },
   ]);
 });
+
+test('openNoteInGoogleDocs falls back cleanly to clipboard.writeText if ClipboardItem write rejects', async () => {
+  const plainWrites = [];
+  const openedWindows = [];
+
+  class FakeClipboardItem {
+    constructor(data) {
+      this.data = data;
+    }
+  }
+
+  const result = await openNoteInGoogleDocs({
+    bookTitle: 'Inner Shadows',
+    chapterLabel: 'Chapter 6',
+    persona: 'chuck',
+    noteTitle: 'Tower Siege',
+    markdownContent: '## Battle Beats\n1. Charge the stairs',
+    clientId: '',
+    clipboardItemCtor: FakeClipboardItem,
+    clipboardImpl: {
+      write: async () => {
+        throw new Error('ClipboardItem html write blocked');
+      },
+      writeText: async (text) => {
+        plainWrites.push(text);
+      },
+    },
+    openWindowImpl: (url, target, features) => {
+      openedWindows.push({ url, target, features });
+      return null;
+    },
+  });
+
+  assert.equal(result.mode, 'clipboard_fallback');
+  assert.equal(plainWrites.length, 1);
+  assert.match(plainWrites[0], /Tower Siege/);
+  assert.match(plainWrites[0], /1\. Charge the stairs/);
+  assert.equal(openedWindows.length, 1);
+  assert.equal(openedWindows[0].url, 'https://docs.new');
+});
+

@@ -16,6 +16,7 @@ export function loadEnvConfig(env = process.env) {
   const supabaseServiceRoleKey = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   const supabaseBucketName = (env.SUPABASE_BUCKET_NAME || 'story-assets').trim();
   const supabaseSchema = (env.SUPABASE_SCHEMA || 'story_architect').trim();
+  const googleClientId = (env.GOOGLE_CLIENT_ID || env.VITE_GOOGLE_CLIENT_ID || '').trim();
 
   const missingSupabase = [];
   if (!supabaseUrl) missingSupabase.push('SUPABASE_URL');
@@ -35,6 +36,7 @@ export function loadEnvConfig(env = process.env) {
     supabaseServiceRoleKey,
     supabaseBucketName,
     supabaseSchema,
+    googleClientId,
     hasSupabaseConfig: missingSupabase.length === 0,
     hasGeminiConfig: missingGemini.length === 0,
     missingEnvVars: [...missingSupabase, ...missingGemini],
