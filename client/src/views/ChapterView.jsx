@@ -61,12 +61,14 @@ export function ChapterView({
   onStopSequentialAnalysis,
   onReanalyzeAll,
   onAnalyzeSingleChapter,
+  aiGenUnlocked = false,
   busyImageIds,
   uploadingImageIds,
   lockingImageIds,
   onGenerateImage,
   onUploadImage,
   onToggleImageLock,
+  onPromptCopied,
   onGenerateAllForChapter,
   batchImageProgress,
 }) {
@@ -384,7 +386,7 @@ export function ChapterView({
             </button>
           )}
 
-          {analysis && chapterVisualEntities.length > 0 && (
+          {analysis && chapterVisualEntities.length > 0 && aiGenUnlocked && (
             <button
               type="button"
               id="generate-all-chapter-images-btn"
@@ -483,13 +485,20 @@ export function ChapterView({
               title={displayInfo.isPrologue ? 'Prologue Summary & Setting' : 'Chapter Summary & Setting'}
               subtitle={analysis.summaryAndSetting?.timePeriod || 'Setting & Atmosphere'}
               entityType="setting"
+              entityDescription={
+                analysis.summaryAndSetting?.backdrop ||
+                analysis.summaryAndSetting?.chapterSummary ||
+                ''
+              }
               visualPrompt={analysis.summaryAndSetting?.visualPrompt}
+              aiGenUnlocked={aiGenUnlocked}
               generating={Boolean(settingEntity && busyImageIds.has(settingEntity.id))}
               uploading={Boolean(settingEntity && uploadingImageIds.has(settingEntity.id))}
               locking={Boolean(settingEntity && lockingImageIds?.has(settingEntity.id))}
               onGenerateImage={onGenerateImage}
               onUploadImage={onUploadImage}
               onToggleImageLock={onToggleImageLock}
+              onPromptCopied={onPromptCopied}
             >
               <p className="visual-card-prose">{analysis.summaryAndSetting?.chapterSummary}</p>
               <div className="meta-kv-grid">
@@ -514,13 +523,16 @@ export function ChapterView({
               title="Plot & Central Conflict"
               subtitle="Key narrative beats & turning point"
               entityType="plot_scene"
+              entityDescription={analysis.plotAndConflict?.centralConflict || ''}
               visualPrompt={analysis.plotAndConflict?.visualPrompt}
+              aiGenUnlocked={aiGenUnlocked}
               generating={Boolean(plotSceneEntity && busyImageIds.has(plotSceneEntity.id))}
               uploading={Boolean(plotSceneEntity && uploadingImageIds.has(plotSceneEntity.id))}
               locking={Boolean(plotSceneEntity && lockingImageIds?.has(plotSceneEntity.id))}
               onGenerateImage={onGenerateImage}
               onUploadImage={onUploadImage}
               onToggleImageLock={onToggleImageLock}
+              onPromptCopied={onPromptCopied}
             >
               {analysis.plotAndConflict?.centralConflict && (
                 <div className="etymology-box">
@@ -593,6 +605,15 @@ export function ChapterView({
                     maxChapterNumber: chapter.chapter_number,
                   });
 
+                  const charDescription = [
+                    ch.chapterSynopsis,
+                    Array.isArray(ch.traitsAndCharacteristics) && ch.traitsAndCharacteristics.length > 0
+                      ? `Traits: ${ch.traitsAndCharacteristics.join(', ')}.`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+
                   return (
                     <VisualCard
                       key={activeEntity?.id || `${chapter.id}-${ch.canonicalName}`}
@@ -602,10 +623,12 @@ export function ChapterView({
                         debutLabel ? `First appeared in ${debutLabel}` : undefined
                       }
                       entityType={activeEntity?.entity_type || 'character'}
+                      entityDescription={charDescription}
                       isNew={Boolean(ch.isNew)}
                       isReusedPortrait={isReused}
                       variantBadge={variantBadge}
                       visualPrompt={activeEntity?.visual_prompt || ch.visualPrompt}
+                      aiGenUnlocked={aiGenUnlocked}
                       generating={Boolean(activeEntity && busyImageIds.has(activeEntity.id))}
                       uploading={Boolean(
                         activeEntity && uploadingImageIds.has(activeEntity.id)
@@ -614,6 +637,7 @@ export function ChapterView({
                       onGenerateImage={onGenerateImage}
                       onUploadImage={onUploadImage}
                       onToggleImageLock={onToggleImageLock}
+                      onPromptCopied={onPromptCopied}
                     >
                       {activeVariant?.metadata_json?.transformationReason &&
                         activeVariant.first_chapter_number === chapter.chapter_number && (
@@ -692,15 +716,18 @@ export function ChapterView({
                         ent ? `Established in Ch. ${ent.first_chapter_number}` : undefined
                       }
                       entityType="location"
+                      entityDescription={loc.significance || ''}
                       isNew={Boolean(loc.isNew)}
                       isReusedPortrait={isReused}
                       visualPrompt={ent?.visual_prompt || loc.visualPrompt}
+                      aiGenUnlocked={aiGenUnlocked}
                       generating={Boolean(ent && busyImageIds.has(ent.id))}
                       uploading={Boolean(ent && uploadingImageIds.has(ent.id))}
                       locking={Boolean(ent && lockingImageIds?.has(ent.id))}
                       onGenerateImage={onGenerateImage}
                       onUploadImage={onUploadImage}
                       onToggleImageLock={onToggleImageLock}
+                      onPromptCopied={onPromptCopied}
                     >
                       <p className="visual-card-prose">{loc.significance}</p>
                     </VisualCard>
@@ -734,15 +761,18 @@ export function ChapterView({
                         ent ? `Introduced in Ch. ${ent.first_chapter_number}` : undefined
                       }
                       entityType="item"
+                      entityDescription={item.functionAndSignificance || ''}
                       isNew={Boolean(item.isNew)}
                       isReusedPortrait={isReused}
                       visualPrompt={ent?.visual_prompt || item.visualPrompt}
+                      aiGenUnlocked={aiGenUnlocked}
                       generating={Boolean(ent && busyImageIds.has(ent.id))}
                       uploading={Boolean(ent && uploadingImageIds.has(ent.id))}
                       locking={Boolean(ent && lockingImageIds?.has(ent.id))}
                       onGenerateImage={onGenerateImage}
                       onUploadImage={onUploadImage}
                       onToggleImageLock={onToggleImageLock}
+                      onPromptCopied={onPromptCopied}
                     >
                       <p className="visual-card-prose">{item.functionAndSignificance}</p>
                     </VisualCard>
@@ -777,15 +807,18 @@ export function ChapterView({
                         ach.recipient ? `Won by ${ach.recipient}` : undefined
                       }
                       entityType="achievement"
+                      entityDescription={ach.descriptionAndReward || ''}
                       isNew={Boolean(ach.isNew)}
                       isReusedPortrait={isReused}
                       visualPrompt={ent?.visual_prompt || ach.visualPrompt}
+                      aiGenUnlocked={aiGenUnlocked}
                       generating={Boolean(ent && busyImageIds.has(ent.id))}
                       uploading={Boolean(ent && uploadingImageIds.has(ent.id))}
                       locking={Boolean(ent && lockingImageIds?.has(ent.id))}
                       onGenerateImage={onGenerateImage}
                       onUploadImage={onUploadImage}
                       onToggleImageLock={onToggleImageLock}
+                      onPromptCopied={onPromptCopied}
                     >
                       <div className="achievement-meta-row">
                         <span className={`badge-tier ${tierMod}`}>

@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  STYLE_TAGS,
+  buildBatchImagePromptsExport,
+  buildFullImagePrompt,
+} from '../src/utils/imagePrompts.js';
+
+test('buildFullImagePrompt assembles name, description, visual prompt, and style tags', () => {
+  const charPrompt = buildFullImagePrompt({
+    entity: {
+      id: 'ent-1',
+      entity_type: 'character',
+      name: 'Clara Vance',
+      visual_prompt: 'Steadfast maritime keeper in dark wool coat beside brass lantern',
+      metadata_json: {
+        latestSynopsis: 'Guards the reef lighthouse through gale-force storms.',
+        traits: ['Steady', 'Resourceful'],
+      },
+    },
+  });
+
+  assert.match(charPrompt, /Subject: Clara Vance\./);
+  assert.match(charPrompt, /Guards the reef lighthouse/);
+  assert.match(charPrompt, /Traits: Steady, Resourceful\./);
+  assert.match(charPrompt, /Steadfast maritime keeper in dark wool coat/);
+  assert.match(charPrompt, /generous headroom/);
+  assert.ok(charPrompt.includes(STYLE_TAGS));
+
+  const locPrompt = buildFullImagePrompt({
+    name: 'Ashpoint Lighthouse',
+    entityType: 'location',
+    description: 'Ancient granite tower overlooking jagged shoals.',
+    visualPrompt: 'Stormy coastal cliff at dusk',
+  });
+  assert.match(locPrompt, /Subject: Ashpoint Lighthouse\./);
+  assert.match(locPrompt, /Ancient granite tower overlooking jagged shoals\./);
+  assert.match(locPrompt, /Stormy coastal cliff at dusk/);
+  assert.doesNotMatch(locPrompt, /bust or waist-up portrait/);
+  assert.ok(locPrompt.includes(STYLE_TAGS));
+});
+
+test('buildBatchImagePromptsExport produces Colab-ready { id, type, name, prompt } array for all entities', () => {
+  const entities = [
+    {
+      id: '1',
+      entity_type: 'character',
+      name: 'Clara Vance',
+      visual_prompt: 'Keeper in wool coat',
+      metadata_json: { latestSynopsis: 'Watches the sea.' },
+    },
+    {
+      id: '2',
+      entity_type: 'location',
+      name: 'Ashpoint Tower',
+      visual_prompt: 'Weathered granite lighthouse',
+      metadata_json: { significance: 'Guides ships past reefs.' },
+    },
+    {
+      id: '3',
+      entity_type: 'item',
+      name: 'Brass Chronometer',
+      visual_prompt: 'Tarnished marine chronometer',
+      metadata_json: { functionAndSignificance: 'Keeps signal intervals.' },
+    },
+    {
+      id: '4',
+      entity_type: 'setting',
+      name: 'Chapter 1 Setting',
+      visual_prompt: 'Rain-swept lantern room',
+      metadata_json: { backdrop: 'Gale-swept Atlantic coast.' },
+    },
+  ];
+
+  const exported = buildBatchImagePromptsExport(entities);
+  assert.equal(exported.length, 4);
+  for (const row of exported) {
+    assert.deepEqual(Object.keys(row).sort(), ['id', 'name', 'prompt', 'type']);
+    assert.ok(row.prompt.includes(row.name));
+    assert.ok(row.prompt.includes(STYLE_TAGS));
+  }
+  assert.equal(exported[0].id, '1');
+  assert.equal(exported[0].type, 'character');
+  assert.equal(exported[2].type, 'item');
+});

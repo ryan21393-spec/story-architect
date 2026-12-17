@@ -100,10 +100,41 @@ export const api = {
     });
   },
 
-  generateImage({ entityId, visualPrompt }) {
+  verifyImageGenPassword(password) {
+    return requestJson('/api/verify-image-password', {
+      method: 'POST',
+      headers: {
+        'x-image-gen-password': String(password || ''),
+      },
+      body: JSON.stringify({ password: String(password || '') }),
+    });
+  },
+
+  generateImage({ entityId, visualPrompt, password }) {
+    let resolvedPassword = password;
+    if (resolvedPassword === undefined) {
+      try {
+        resolvedPassword =
+          typeof window !== 'undefined' && window.sessionStorage
+            ? window.sessionStorage.getItem('story_architect_image_gen_password') || ''
+            : '';
+      } catch {
+        resolvedPassword = '';
+      }
+    }
+    const cleanPassword = String(resolvedPassword || '');
     return requestJson('/api/generate-image', {
       method: 'POST',
-      body: JSON.stringify({ entityId, visualPrompt }),
+      headers: cleanPassword
+        ? {
+            'x-image-gen-password': cleanPassword,
+          }
+        : undefined,
+      body: JSON.stringify({
+        entityId,
+        visualPrompt,
+        password: cleanPassword,
+      }),
     });
   },
 

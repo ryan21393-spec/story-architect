@@ -23,3 +23,5 @@ services:
         sync: false
       - key: GOOGLE_APPS_SCRIPT_URL
         sync: false
+      - key: IMAGE_GEN_PASSWORD
+        sync: false

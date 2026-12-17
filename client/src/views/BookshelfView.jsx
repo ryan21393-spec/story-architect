@@ -4,12 +4,15 @@ import {
   BookOpen,
   Check,
   Compass,
+  Download,
   Library,
   Loader2,
+  Lock,
   Pencil,
   Plus,
   RefreshCw,
   Trash2,
+  Unlock,
   Users,
   X,
 } from 'lucide-react';
@@ -19,6 +22,10 @@ export function BookshelfView({
   loading,
   error,
   health,
+  aiGenUnlocked = false,
+  exportingPromptsBookId = null,
+  onOpenUnlockModal,
+  onExportBookPrompts,
   onOpenBook,
   onStartUpload,
   onRefresh,
@@ -80,6 +87,22 @@ export function BookshelfView({
         </div>
 
         <div className="page-actions">
+          {onOpenUnlockModal && (
+            <button
+              type="button"
+              id="bookshelf-unlock-ai-btn"
+              className={`btn ${aiGenUnlocked ? 'btn-locked' : 'btn-secondary'}`}
+              onClick={onOpenUnlockModal}
+              title={
+                aiGenUnlocked
+                  ? 'AI Image Generation unlocked for this session'
+                  : 'Enter password to unlock AI Image Generation'
+              }
+            >
+              {aiGenUnlocked ? <Unlock size={15} /> : <Lock size={15} />}
+              {aiGenUnlocked ? 'AI Gen Unlocked' : 'Unlock AI Gen'}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-secondary"
@@ -284,6 +307,24 @@ export function BookshelfView({
                     >
                       Open Story
                     </button>
+                    {onExportBookPrompts && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={exportingPromptsBookId === book.id}
+                        onClick={() => onExportBookPrompts(book)}
+                        title="Download JSON array of { id, type, name, prompt } for Google Colab"
+                      >
+                        {exportingPromptsBookId === book.id ? (
+                          <Loader2 size={14} className="spin" />
+                        ) : (
+                          <Download size={14} />
+                        )}
+                        {exportingPromptsBookId === book.id
+                          ? 'Exporting…'
+                          : 'Export Image Prompts (JSON)'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-danger btn-sm"

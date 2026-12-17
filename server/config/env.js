@@ -18,6 +18,7 @@ export function loadEnvConfig(env = process.env) {
   const supabaseSchema = (env.SUPABASE_SCHEMA || 'story_architect').trim();
   const googleClientId = (env.GOOGLE_CLIENT_ID || env.VITE_GOOGLE_CLIENT_ID || '').trim();
   const googleAppsScriptUrl = (env.GOOGLE_APPS_SCRIPT_URL || '').trim();
+  const imageGenPassword = String(env.IMAGE_GEN_PASSWORD || '').trim();
 
   const missingSupabase = [];
   if (!supabaseUrl) missingSupabase.push('SUPABASE_URL');
@@ -39,6 +40,7 @@ export function loadEnvConfig(env = process.env) {
     supabaseSchema,
     googleClientId,
     googleAppsScriptUrl,
+    imageGenPassword,
     hasSupabaseConfig: missingSupabase.length === 0,
     hasGeminiConfig: missingGemini.length === 0,
     missingEnvVars: [...missingSupabase, ...missingGemini],

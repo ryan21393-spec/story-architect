@@ -403,6 +403,7 @@ test('End-to-end API flow: create book -> analyze chapters sequentially -> gener
       nodeEnv: 'test',
       supabaseSchema: 'story_architect',
       supabaseBucketName: 'story-assets',
+      imageGenPassword: 'test-image-secret',
       missingEnvVars: [],
     },
     supabaseService: mockSupabase,
@@ -457,7 +458,10 @@ test('End-to-end API flow: create book -> analyze chapters sequentially -> gener
     );
     const genRes = await fetch(`${baseUrl}/api/generate-image`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-image-gen-password': 'test-image-secret',
+      },
       body: JSON.stringify({ entityId: claraEntity.id }),
     });
     assert.equal(genRes.status, 200);
@@ -666,6 +670,7 @@ test('PATCH /api/entities/:entityId/image-lock blocks regeneration/upload while 
       nodeEnv: 'test',
       supabaseSchema: 'story_architect',
       supabaseBucketName: 'story-assets',
+      imageGenPassword: 'test-image-secret',
       missingEnvVars: [],
     },
     supabaseService: mockSupabase,
@@ -700,7 +705,10 @@ test('PATCH /api/entities/:entityId/image-lock blocks regeneration/upload while 
     // Generate initial portrait
     const gen1 = await fetch(`${baseUrl}/api/generate-image`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-image-gen-password': 'test-image-secret',
+      },
       body: JSON.stringify({ entityId: clara.id }),
     });
     assert.equal(gen1.status, 200);
@@ -720,7 +728,10 @@ test('PATCH /api/entities/:entityId/image-lock blocks regeneration/upload while 
     // Regeneration must be rejected with 423 Locked
     const blockedGen = await fetch(`${baseUrl}/api/generate-image`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-image-gen-password': 'test-image-secret',
+      },
       body: JSON.stringify({ entityId: clara.id }),
     });
     assert.equal(blockedGen.status, 423);
@@ -763,7 +774,10 @@ test('PATCH /api/entities/:entityId/image-lock blocks regeneration/upload while 
 
     const gen2 = await fetch(`${baseUrl}/api/generate-image`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-image-gen-password': 'test-image-secret',
+      },
       body: JSON.stringify({ entityId: clara.id }),
     });
     assert.equal(gen2.status, 200);
@@ -1219,6 +1233,140 @@ test('POST /api/workshop/export-google-doc validates script.google.com URL and r
     assert.equal(forwardedCalls[0].url, 'https://script.google.com/macros/s/test-deploy/exec');
   });
 });
+
+test('POST /api/generate-image enforces IMAGE_GEN_PASSWORD via timingSafeEqual while leaving /api/upload-image unlocked', async () => {
+  const mockSupabase = createMockSupabaseService();
+  let geminiImageCalls = 0;
+  const mockGemini = createMockGeminiService();
+  const origGenerateImage = mockGemini.generateImage.bind(mockGemini);
+  mockGemini.generateImage = async (params) => {
+    geminiImageCalls += 1;
+    return origGenerateImage(params);
+  };
+
+  // 1. Missing IMAGE_GEN_PASSWORD -> 403 Forbidden without calling Gemini
+  const appMissingPwd = createApp({
+    config: {
+      nodeEnv: 'test',
+      supabaseSchema: 'story_architect',
+      supabaseBucketName: 'story-assets',
+      imageGenPassword: '',
+      missingEnvVars: [],
+    },
+    supabaseService: mockSupabase,
+    geminiService: mockGemini,
+  });
+
+  await withServer(appMissingPwd, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/generate-image`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-image-gen-password': 'any-password',
+      },
+      body: JSON.stringify({ entityId: 'ent-1' }),
+    });
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), { error: 'Image generation is locked.' });
+    assert.equal(geminiImageCalls, 0);
+  });
+
+  // 2. Configured IMAGE_GEN_PASSWORD -> 403 when missing/wrong, 200 via header or body, /upload-image unlocked
+  const appWithPwd = createApp({
+    config: {
+      nodeEnv: 'test',
+      supabaseSchema: 'story_architect',
+      supabaseBucketName: 'story-assets',
+      imageGenPassword: 'colab-secret-password',
+      missingEnvVars: [],
+    },
+    supabaseService: mockSupabase,
+    geminiService: mockGemini,
+  });
+
+  await withServer(appWithPwd, async (baseUrl) => {
+    const createRes = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Locked Image Novel',
+        author: 'A. Writer',
+        chapters: [{ title: 'Chapter 1', raw_text: 'Clara climbed the lighthouse.' }],
+      }),
+    });
+    const created = await createRes.json();
+    const analyzeRes = await fetch(`${baseUrl}/api/analyze-chapter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookId: created.book.id, chapterId: created.chapters[0].id }),
+    });
+    const analyzed = await analyzeRes.json();
+    const clara = analyzed.entities.find((e) => e.entity_type === 'character');
+    assert.ok(clara);
+
+    // Wrong password -> 403, Gemini not called
+    const wrongRes = await fetch(`${baseUrl}/api/generate-image`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-image-gen-password': 'wrong-password',
+      },
+      body: JSON.stringify({ entityId: clara.id }),
+    });
+    assert.equal(wrongRes.status, 403);
+    assert.deepEqual(await wrongRes.json(), { error: 'Image generation is locked.' });
+    assert.equal(geminiImageCalls, 0);
+
+    // Verify endpoint -> 403 on bad password, 200 on valid password
+    const badVerify = await fetch(`${baseUrl}/api/verify-image-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-image-gen-password': 'nope' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(badVerify.status, 403);
+
+    const goodVerify = await fetch(`${baseUrl}/api/verify-image-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-image-gen-password': 'colab-secret-password',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(goodVerify.status, 200);
+    assert.deepEqual(await goodVerify.json(), { unlocked: true });
+
+    // Valid password via body -> 200
+    const bodyAuthRes = await fetch(`${baseUrl}/api/generate-image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        entityId: clara.id,
+        password: 'colab-secret-password',
+      }),
+    });
+    assert.equal(bodyAuthRes.status, 200);
+    assert.equal(geminiImageCalls, 1);
+
+    // Custom upload remains unlocked with zero password
+    const customPng = await sharp({
+      create: { width: 400, height: 400, channels: 3, background: { r: 90, g: 120, b: 150 } },
+    })
+      .png()
+      .toBuffer();
+    const form = new FormData();
+    form.append('entityId', clara.id);
+    form.append('image', new Blob([customPng], { type: 'image/png' }), 'colab-result.png');
+    const uploadRes = await fetch(`${baseUrl}/api/upload-image`, {
+      method: 'POST',
+      body: form,
+    });
+    assert.equal(uploadRes.status, 200);
+    const uploadData = await uploadRes.json();
+    assert.equal(uploadData.entity.is_custom_image, true);
+  });
+});
+
 
 
 

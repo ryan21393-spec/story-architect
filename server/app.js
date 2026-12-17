@@ -39,6 +39,10 @@ export function createApp({
   app.get('/api/health', (_req, res) => {
     const hasAppsScript = Boolean(config.googleAppsScriptUrl);
     const hasGoogleClientId = Boolean(config.googleClientId);
+    const configuredImagePassword =
+      config?.imageGenPassword !== undefined
+        ? config.imageGenPassword
+        : process.env.IMAGE_GEN_PASSWORD;
     res.json({
       status: 'ok',
       environment: config.nodeEnv,
@@ -46,6 +50,7 @@ export function createApp({
       bucket: config.supabaseBucketName,
       googleClientId: config.googleClientId || '',
       googleAppsScriptConfigured: hasAppsScript,
+      imageGenPasswordConfigured: Boolean(String(configuredImagePassword || '').trim()),
       configured: {
         supabase: supabaseService.configured,
         gemini: geminiService.configured,
@@ -58,7 +63,7 @@ export function createApp({
   app.use('/api/books', createBooksRouter({ supabaseService }));
   app.use('/api/analyze-chapter', createAnalysisRouter({ supabaseService, geminiService }));
   app.use('/api/workshop', createWorkshopRouter({ supabaseService, geminiService, config }));
-  app.use('/api', createImagesRouter({ supabaseService, geminiService }));
+  app.use('/api', createImagesRouter({ supabaseService, geminiService, config }));
 
   // Return JSON 404 for unknown API paths
   app.use('/api', (_req, res) => {

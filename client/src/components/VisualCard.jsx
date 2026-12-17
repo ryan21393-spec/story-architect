@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Image as ImageIcon,
   Loader2,
   Lock,
@@ -9,33 +11,39 @@ import {
   Unlock,
   Upload,
 } from 'lucide-react';
+import { buildFullImagePrompt } from '../utils/imagePrompts.js';
 
 export function VisualCard({
   entity,
   title,
   subtitle,
   entityType = 'setting',
+  entityDescription = '',
   isNew = false,
   isReusedPortrait = false,
   variantBadge = '',
   visualPrompt,
   children,
+  aiGenUnlocked = false,
   generating = false,
   uploading = false,
   locking = false,
   onGenerateImage,
   onUploadImage,
   onToggleImageLock,
+  onPromptCopied,
 }) {
   const canonicalPrompt = visualPrompt || entity?.visual_prompt || '';
   const [promptOpen, setPromptOpen] = useState(false);
   const [draftPrompt, setDraftPrompt] = useState(canonicalPrompt);
+  const [promptCopied, setPromptCopied] = useState(false);
   const [localError, setLocalError] = useState('');
   const fileInputRef = useRef(null);
 
   useEffect(() => {
     setDraftPrompt(canonicalPrompt);
     setLocalError('');
+    setPromptCopied(false);
   }, [entity?.id, canonicalPrompt]);
 
   const effectivePrompt = draftPrompt || canonicalPrompt;
@@ -45,12 +53,32 @@ export function VisualCard({
   const busy = generating || uploading || locking;
 
   const handleGenerate = async () => {
-    if (!entity?.id || isLocked) return;
+    if (!entity?.id || isLocked || !aiGenUnlocked) return;
     setLocalError('');
     try {
       await onGenerateImage(entity.id, effectivePrompt);
     } catch (err) {
       setLocalError(err.message || 'Image generation failed.');
+    }
+  };
+
+  const handleCopyPrompt = async () => {
+    setLocalError('');
+    const assembledPrompt = buildFullImagePrompt({
+      entity,
+      name: title,
+      entityType,
+      visualPrompt: effectivePrompt,
+      description: entityDescription,
+    });
+    if (!assembledPrompt) return;
+    try {
+      await navigator.clipboard.writeText(assembledPrompt);
+      setPromptCopied(true);
+      onPromptCopied?.(title || entity?.name || 'card');
+      setTimeout(() => setPromptCopied(false), 2500);
+    } catch {
+      setLocalError('Clipboard copy failed in this browser.');
     }
   };
 
@@ -157,61 +185,79 @@ export function VisualCard({
           </div>
         )}
 
-        {entity?.id && (
+        {(entity?.id || effectivePrompt) && (
           <div className="visual-card-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy || isLocked}
-              onClick={handleGenerate}
-              title={isLocked ? 'Unlock image before regenerating' : undefined}
-            >
-              {generating ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
-              {generating ? 'Generating…' : imageUrl ? 'Regenerate' : 'Generate Image'}
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={busy || isLocked}
-              onClick={() => fileInputRef.current?.click()}
-              title={isLocked ? 'Unlock image before replacing' : undefined}
-            >
-              {uploading ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
-              {uploading ? 'Uploading…' : 'Replace / Upload'}
-            </button>
-
-            {imageUrl && onToggleImageLock && (
+            {entity?.id && aiGenUnlocked && (
               <button
                 type="button"
-                className={`btn btn-sm ${isLocked ? 'btn-locked' : 'btn-secondary'}`}
-                disabled={busy}
-                onClick={handleToggleLock}
-                aria-pressed={isLocked}
-                title={
-                  isLocked
-                    ? 'Image is locked — click to unlock'
-                    : 'Lock this image so it cannot be accidentally replaced'
-                }
+                className="btn btn-primary btn-sm"
+                disabled={busy || isLocked}
+                onClick={handleGenerate}
+                title={isLocked ? 'Unlock image before regenerating' : undefined}
               >
-                {locking ? (
-                  <Loader2 size={14} className="spin" />
-                ) : isLocked ? (
-                  <Unlock size={14} />
-                ) : (
-                  <Lock size={14} />
-                )}
-                {locking ? 'Saving…' : isLocked ? 'Unlock' : 'Lock'}
+                {generating ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
+                {generating ? 'Generating…' : imageUrl ? 'Regenerate' : 'Generate Image'}
               </button>
             )}
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              style={{ display: 'none' }}
-              onChange={handleFileChange}
-            />
+            {!aiGenUnlocked && (
+              <button
+                type="button"
+                className={`btn btn-sm ${promptCopied ? 'btn-locked' : 'btn-primary'}`}
+                onClick={handleCopyPrompt}
+                title="Copy full assembled prompt (name, description, and style tags) for external generation"
+              >
+                {promptCopied ? <Check size={14} /> : <Copy size={14} />}
+                {promptCopied ? 'Prompt Copied!' : 'Copy Image Prompt'}
+              </button>
+            )}
+
+            {entity?.id && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy || isLocked}
+                  onClick={() => fileInputRef.current?.click()}
+                  title={isLocked ? 'Unlock image before replacing' : undefined}
+                >
+                  {uploading ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
+                  {uploading ? 'Uploading…' : 'Replace / Upload'}
+                </button>
+
+                {imageUrl && onToggleImageLock && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${isLocked ? 'btn-locked' : 'btn-secondary'}`}
+                    disabled={busy}
+                    onClick={handleToggleLock}
+                    aria-pressed={isLocked}
+                    title={
+                      isLocked
+                        ? 'Image is locked — click to unlock'
+                        : 'Lock this image so it cannot be accidentally replaced'
+                    }
+                  >
+                    {locking ? (
+                      <Loader2 size={14} className="spin" />
+                    ) : isLocked ? (
+                      <Unlock size={14} />
+                    ) : (
+                      <Lock size={14} />
+                    )}
+                    {locking ? 'Saving…' : isLocked ? 'Unlock' : 'Lock'}
+                  </button>
+                )}
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  style={{ display: 'none' }}
+                  onChange={handleFileChange}
+                />
+              </>
+            )}
           </div>
         )}
       </div>

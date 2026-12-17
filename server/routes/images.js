@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import multer from 'multer';
 import {
@@ -23,12 +24,52 @@ const upload = multer({
   },
 });
 
-export function createImagesRouter({ supabaseService, geminiService }) {
+function verifyImageGenPassword(expectedPassword, providedPassword) {
+  const expected = String(expectedPassword || '').trim();
+  const provided = String(providedPassword || '').trim();
+  if (!expected || !provided) return false;
+
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (expectedBuf.length !== providedBuf.length) {
+    crypto.timingSafeEqual(expectedBuf, expectedBuf);
+    return false;
+  }
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+function getConfiguredImageGenPassword(config) {
+  if (config && config.imageGenPassword !== undefined) {
+    return String(config.imageGenPassword || '');
+  }
+  return String(process.env.IMAGE_GEN_PASSWORD || '');
+}
+
+export function createImagesRouter({ supabaseService, geminiService, config = {} }) {
   const router = Router();
+
+  // POST /api/verify-image-password — Verify unlock password without calling Gemini
+  router.post('/verify-image-password', (req, res) => {
+    const expected = getConfiguredImageGenPassword(config);
+    const provided = req.get('x-image-gen-password') ?? req.body?.password ?? '';
+
+    if (!verifyImageGenPassword(expected, provided)) {
+      return res.status(403).json({ error: 'Image generation is locked.' });
+    }
+
+    res.json({ unlocked: true });
+  });
 
   // POST /api/generate-image — Gemini image generation -> sharp WebP -> Supabase Storage
   router.post('/generate-image', async (req, res, next) => {
     try {
+      const expectedPassword = getConfiguredImageGenPassword(config);
+      const providedPassword = req.get('x-image-gen-password') ?? req.body?.password ?? '';
+
+      if (!verifyImageGenPassword(expectedPassword, providedPassword)) {
+        return res.status(403).json({ error: 'Image generation is locked.' });
+      }
+
       const db = supabaseService.requireClient();
       const { entityId, visualPrompt } = req.body || {};
 

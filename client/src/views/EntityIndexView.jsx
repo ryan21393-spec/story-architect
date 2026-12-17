@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Compass, MapPin, Package, Search, Trophy, Users } from 'lucide-react';
+import { Compass, Download, MapPin, Package, Search, Trophy, Users } from 'lucide-react';
 import { VisualCard } from '../components/VisualCard.jsx';
 import { AdditionalNamesSection } from '../components/AdditionalNamesSection.jsx';
 import { getChapterDisplayInfo } from '../utils/chapterSplitter.js';
@@ -14,12 +14,15 @@ export function EntityIndexView({
   book,
   chapters,
   entities,
+  aiGenUnlocked = false,
   busyImageIds,
   uploadingImageIds,
   lockingImageIds,
   onGenerateImage,
   onUploadImage,
   onToggleImageLock,
+  onPromptCopied,
+  onExportImagePrompts,
   onJumpToChapterNumber,
 }) {
   const [search, setSearch] = useState('');
@@ -96,6 +99,20 @@ export function EntityIndexView({
                 : 'Important places, artifacts, and recurring objects tracked across chapters with persistent visual artwork.'}
           </p>
         </div>
+
+        {onExportImagePrompts && (entities || []).length > 0 && (
+          <div className="page-actions">
+            <button
+              type="button"
+              id="entity-index-export-prompts-btn"
+              className="btn btn-secondary btn-sm"
+              onClick={onExportImagePrompts}
+            >
+              <Download size={14} />
+              Export Image Prompts (JSON)
+            </button>
+          </div>
+        )}
       </header>
 
       <div className="filter-bar">
@@ -216,12 +233,21 @@ export function EntityIndexView({
                     : ''
                 }
                 visualPrompt={displayedEntity.visual_prompt}
+                entityDescription={
+                  meta.latestSynopsis ||
+                  meta.significance ||
+                  meta.functionAndSignificance ||
+                  meta.descriptionAndReward ||
+                  (Array.isArray(meta.traits) ? meta.traits.join(', ') : '')
+                }
+                aiGenUnlocked={aiGenUnlocked}
                 generating={busyImageIds.has(displayedEntity.id)}
                 uploading={uploadingImageIds.has(displayedEntity.id)}
                 locking={Boolean(lockingImageIds?.has(displayedEntity.id))}
                 onGenerateImage={onGenerateImage}
                 onUploadImage={onUploadImage}
                 onToggleImageLock={onToggleImageLock}
+                onPromptCopied={onPromptCopied}
               >
                 {allPhases.length > 1 && (
                   <div className="chapter-chip-list">

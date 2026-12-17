@@ -3,12 +3,17 @@ import {
   Archive,
   BookMarked,
   BookOpen,
+  Check,
+  Download,
   GitBranch,
   Grid3X3,
   Loader2,
+  Lock,
   Menu,
   NotebookPen,
   Sparkles,
+  Unlock,
+  X,
 } from 'lucide-react';
 import { api } from './utils/api.js';
 import { Sidebar } from './components/Sidebar.jsx';
@@ -17,11 +22,17 @@ import { ManageChaptersModal } from './components/ManageChaptersModal.jsx';
 import ForkWhatIfModal from './components/ForkWhatIfModal.jsx';
 import WorkshopArchitectDrawer from './components/WorkshopArchitectDrawer.jsx';
 import GoogleDocsConfigModal from './components/GoogleDocsConfigModal.jsx';
+import ImageGenUnlockModal from './components/ImageGenUnlockModal.jsx';
 import {
   hasDirectGoogleDocsIntegration,
   setRuntimeAppsScriptConfigured,
   setRuntimeGoogleClientId,
 } from './utils/openInGoogleDocs.ts';
+import {
+  downloadBookImagePromptsJson,
+  getStoredImageGenPassword,
+  setStoredImageGenPassword,
+} from './utils/imagePrompts.js';
 import { BookshelfView } from './views/BookshelfView.jsx';
 import { UploadView } from './views/UploadView.jsx';
 import { ChapterView } from './views/ChapterView.jsx';
@@ -42,6 +53,10 @@ export default function App() {
   const [showAddChapterModal, setShowAddChapterModal] = useState(false);
   const [showManageChaptersModal, setShowManageChaptersModal] = useState(false);
   const [showGoogleDocsConfigModal, setShowGoogleDocsConfigModal] = useState(false);
+  const [showUnlockAiModal, setShowUnlockAiModal] = useState(false);
+  const [imageGenPassword, setImageGenPassword] = useState(() => getStoredImageGenPassword());
+  const [exportingPromptsBookId, setExportingPromptsBookId] = useState(null);
+  const [clipboardToast, setClipboardToast] = useState('');
   const [googleDocsConfigured, setGoogleDocsConfigured] = useState(() =>
     hasDirectGoogleDocsIntegration()
   );
@@ -398,6 +413,62 @@ export default function App() {
     loadBookshelf();
   }, [activeBook?.id, selectedChapterId, loadBookshelf]);
 
+  const toastTimerRef = useRef(null);
+  const showBriefToast = useCallback((message) => {
+    setClipboardToast(message);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      setClipboardToast('');
+    }, 3500);
+  }, []);
+
+  const handleUnlockAiImageGen = useCallback(
+    async (password) => {
+      await api.verifyImageGenPassword(password);
+      setStoredImageGenPassword(password);
+      setImageGenPassword(password);
+      showBriefToast('AI image generation unlocked for this session.');
+    },
+    [showBriefToast]
+  );
+
+  const handleLockAiImageGen = useCallback(() => {
+    setStoredImageGenPassword('');
+    setImageGenPassword('');
+    showBriefToast('AI image generation locked.');
+  }, [showBriefToast]);
+
+  const handleExportActiveBookPrompts = useCallback(() => {
+    if (!activeBook) return;
+    const result = downloadBookImagePromptsJson({
+      bookTitle: activeBook.title,
+      entities,
+    });
+    showBriefToast(`Exported ${result.count} image prompts to ${result.filename}`);
+  }, [activeBook, entities, showBriefToast]);
+
+  const handleExportBookPrompts = useCallback(
+    async (book) => {
+      if (!book?.id) return;
+      setExportingPromptsBookId(book.id);
+      try {
+        const data = await api.getBook(book.id);
+        const result = downloadBookImagePromptsJson({
+          bookTitle: data?.book?.title || book.title,
+          entities: data?.entities || [],
+        });
+        showBriefToast(`Exported ${result.count} image prompts to ${result.filename}`);
+      } catch (err) {
+        setBooksError(err.message || 'Failed to export image prompts.');
+      } finally {
+        setExportingPromptsBookId((prev) => (prev === book.id ? null : prev));
+      }
+    },
+    [showBriefToast]
+  );
+
   const replaceEntityInState = useCallback((updatedEntity) => {
     if (!updatedEntity?.id) return;
     setEntities((prev) => prev.map((e) => (e.id === updatedEntity.id ? updatedEntity : e)));
@@ -407,9 +478,19 @@ export default function App() {
     async (entityId, visualPrompt) => {
       setBusyImageIds((prev) => new Set(prev).add(entityId));
       try {
-        const res = await api.generateImage({ entityId, visualPrompt });
+        const res = await api.generateImage({
+          entityId,
+          visualPrompt,
+          password: imageGenPassword,
+        });
         replaceEntityInState(res.entity);
         return res.entity;
+      } catch (err) {
+        if (/locked/i.test(err?.message || '') && imageGenPassword) {
+          setStoredImageGenPassword('');
+          setImageGenPassword('');
+        }
+        throw err;
       } finally {
         setBusyImageIds((prev) => {
           const next = new Set(prev);
@@ -418,7 +499,7 @@ export default function App() {
         });
       }
     },
-    [replaceEntityInState]
+    [imageGenPassword, replaceEntityInState]
   );
 
   const handleUploadImage = useCallback(
@@ -715,6 +796,37 @@ export default function App() {
                 </button>
               </div>
 
+              <button
+                type="button"
+                id="header-export-prompts-btn"
+                className="btn btn-secondary workshop-action-btn"
+                disabled={(entities || []).length === 0}
+                onClick={handleExportActiveBookPrompts}
+                title="Download JSON array of { id, type, name, prompt } for Google Colab"
+              >
+                <Download size={16} aria-hidden="true" />
+                <span>Export Image Prompts (JSON)</span>
+              </button>
+
+              <button
+                type="button"
+                id="header-unlock-ai-btn"
+                className={`btn workshop-action-btn ${imageGenPassword ? 'btn-locked' : 'btn-secondary'}`}
+                onClick={() => setShowUnlockAiModal(true)}
+                title={
+                  imageGenPassword
+                    ? 'AI Image Generation unlocked for this session'
+                    : 'Enter password to unlock AI Image Generation'
+                }
+              >
+                {imageGenPassword ? (
+                  <Unlock size={16} aria-hidden="true" />
+                ) : (
+                  <Lock size={16} aria-hidden="true" />
+                )}
+                <span>{imageGenPassword ? 'AI Gen Unlocked' : 'Unlock AI Gen'}</span>
+              </button>
+
               {activeBook.mode === 'workshop' && (
                 <button
                   type="button"
@@ -766,12 +878,16 @@ export default function App() {
               onStopSequentialAnalysis={handleStopSequentialAnalysis}
               onReanalyzeAll={handleReanalyzeAll}
               onAnalyzeSingleChapter={handleAnalyzeSingleChapter}
+              aiGenUnlocked={Boolean(imageGenPassword)}
               busyImageIds={busyImageIds}
               uploadingImageIds={uploadingImageIds}
               lockingImageIds={lockingImageIds}
               onGenerateImage={handleGenerateImage}
               onUploadImage={handleUploadImage}
               onToggleImageLock={handleToggleImageLock}
+              onPromptCopied={(name) =>
+                showBriefToast(`Copied image prompt for "${name}" to clipboard.`)
+              }
               onGenerateAllForChapter={handleGenerateAllForChapter}
               batchImageProgress={batchImageProgress}
             />
@@ -781,12 +897,17 @@ export default function App() {
               book={activeBook}
               chapters={chapters}
               entities={entities}
+              aiGenUnlocked={Boolean(imageGenPassword)}
               busyImageIds={busyImageIds}
               uploadingImageIds={uploadingImageIds}
               lockingImageIds={lockingImageIds}
               onGenerateImage={handleGenerateImage}
               onUploadImage={handleUploadImage}
               onToggleImageLock={handleToggleImageLock}
+              onPromptCopied={(name) =>
+                showBriefToast(`Copied image prompt for "${name}" to clipboard.`)
+              }
+              onExportImagePrompts={handleExportActiveBookPrompts}
               onJumpToChapterNumber={handleJumpToChapterNumber}
             />
           ) : activeView === 'world' && activeBook ? (
@@ -795,12 +916,17 @@ export default function App() {
               book={activeBook}
               chapters={chapters}
               entities={entities}
+              aiGenUnlocked={Boolean(imageGenPassword)}
               busyImageIds={busyImageIds}
               uploadingImageIds={uploadingImageIds}
               lockingImageIds={lockingImageIds}
               onGenerateImage={handleGenerateImage}
               onUploadImage={handleUploadImage}
               onToggleImageLock={handleToggleImageLock}
+              onPromptCopied={(name) =>
+                showBriefToast(`Copied image prompt for "${name}" to clipboard.`)
+              }
+              onExportImagePrompts={handleExportActiveBookPrompts}
               onJumpToChapterNumber={handleJumpToChapterNumber}
             />
           ) : activeView === 'plot-grid' && activeBook ? (
@@ -835,6 +961,10 @@ export default function App() {
               loading={loadingBooks}
               error={booksError}
               health={health}
+              aiGenUnlocked={Boolean(imageGenPassword)}
+              exportingPromptsBookId={exportingPromptsBookId}
+              onOpenUnlockModal={() => setShowUnlockAiModal(true)}
+              onExportBookPrompts={handleExportBookPrompts}
               onOpenBook={openBook}
               onStartUpload={() => setActiveView('upload')}
               onRefresh={loadBookshelf}
@@ -865,6 +995,29 @@ export default function App() {
         onClose={() => setShowGoogleDocsConfigModal(false)}
         onSaved={() => setGoogleDocsConfigured(hasDirectGoogleDocsIntegration())}
       />
+
+      <ImageGenUnlockModal
+        isOpen={showUnlockAiModal}
+        isUnlocked={Boolean(imageGenPassword)}
+        onClose={() => setShowUnlockAiModal(false)}
+        onUnlock={handleUnlockAiImageGen}
+        onLock={handleLockAiImageGen}
+      />
+
+      {clipboardToast && (
+        <div className="app-floating-toast" role="status" aria-live="polite">
+          <Check size={18} aria-hidden="true" />
+          <span style={{ flex: 1 }}>{clipboardToast}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setClipboardToast('')}
+            aria-label="Dismiss notification"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
 
       {forkModalChapter && activeBook && (
         <ForkWhatIfModal
