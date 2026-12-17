@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  entityHasImage,
   extractChapterNumberFromFilename,
   formatEntityDisplayLabel,
+  getEntitySlotProtection,
+  isEntityLocked,
   isSupportedImageUploadFile,
   matchFilenameToEntity,
   matchFilesToEntities,
@@ -175,4 +178,96 @@ test('matchFilesToEntities flags unmatched/unsupported files and formats labels'
     isSupportedImageUploadFile({ name: 'notes.txt', type: 'text/plain' }),
     false
   );
+});
+
+test('matchFilesToEntities protects locked and already-assigned entities from accidental overwrite', () => {
+  const entitiesWithExisting = [
+    {
+      id: 'char-blank',
+      entity_type: 'character',
+      name: 'Blank Hero',
+      image_url: null,
+      metadata_json: {},
+    },
+    {
+      id: 'char-existing',
+      entity_type: 'character',
+      name: 'Existing Hero',
+      image_url: 'https://example.supabase.co/storage/v1/object/public/story-assets/hero.webp',
+      metadata_json: { imageLocked: false },
+    },
+    {
+      id: 'char-locked',
+      entity_type: 'character',
+      name: 'Locked Hero',
+      image_url: 'https://example.supabase.co/storage/v1/object/public/story-assets/locked.webp',
+      metadata_json: { imageLocked: true },
+    },
+    {
+      id: 'setting-locked-empty',
+      entity_type: 'setting',
+      name: 'Chapter 2 Setting',
+      first_chapter_number: 2,
+      image_url: '',
+      metadata_json: { chapterNumber: 2, imageLocked: true },
+    },
+  ];
+
+  assert.equal(isEntityLocked(entitiesWithExisting[2]), true);
+  assert.equal(isEntityLocked(entitiesWithExisting[1]), false);
+  assert.equal(entityHasImage(entitiesWithExisting[0]), false);
+  assert.equal(entityHasImage(entitiesWithExisting[1]), true);
+
+  assert.deepEqual(getEntitySlotProtection(entitiesWithExisting[0]), {
+    isLocked: false,
+    hasExistingImage: false,
+    defaultIncluded: true,
+    canToggle: true,
+    protectionStatus: 'empty',
+  });
+  assert.deepEqual(getEntitySlotProtection(entitiesWithExisting[1]), {
+    isLocked: false,
+    hasExistingImage: true,
+    defaultIncluded: false,
+    canToggle: true,
+    protectionStatus: 'has_image',
+  });
+  assert.deepEqual(getEntitySlotProtection(entitiesWithExisting[2]), {
+    isLocked: true,
+    hasExistingImage: true,
+    defaultIncluded: false,
+    canToggle: false,
+    protectionStatus: 'locked',
+  });
+
+  const rows = matchFilesToEntities(
+    [
+      { name: 'character_blank_hero.png', size: 100, type: 'image/png', lastModified: 1 },
+      { name: 'character_existing_hero.png', size: 100, type: 'image/png', lastModified: 2 },
+      { name: 'character_locked_hero.png', size: 100, type: 'image/png', lastModified: 3 },
+      { name: 'setting_chapter_2_setting.png', size: 100, type: 'image/png', lastModified: 4 },
+      { name: 'unmatched_extra.png', size: 100, type: 'image/png', lastModified: 5 },
+    ],
+    entitiesWithExisting
+  );
+
+  // Blank slot: checked by default
+  assert.equal(rows[0].matchedEntityId, 'char-blank');
+  assert.equal(rows[0].included, true);
+
+  // Already has image (unlocked): matched, but unchecked by default so user opts in
+  assert.equal(rows[1].matchedEntityId, 'char-existing');
+  assert.equal(rows[1].included, false);
+
+  // Locked (with image): matched, unchecked, cannot be toggled
+  assert.equal(rows[2].matchedEntityId, 'char-locked');
+  assert.equal(rows[2].included, false);
+
+  // Locked (even if empty): matched, unchecked, cannot be toggled
+  assert.equal(rows[3].matchedEntityId, 'setting-locked-empty');
+  assert.equal(rows[3].included, false);
+
+  // Unmatched: unchecked
+  assert.equal(rows[4].matchedEntityId, '');
+  assert.equal(rows[4].included, false);
 });

@@ -276,18 +276,69 @@ export function matchFilenameToEntity(filename, entities = []) {
   return { entity: null, matchMethod: null };
 }
 
+export function isEntityLocked(entity) {
+  return Boolean(entity?.metadata_json?.imageLocked);
+}
+
+export function entityHasImage(entity) {
+  if (!entity) return false;
+  const rawUrl = entity.image_url ?? entity.imageUrl ?? '';
+  return String(rawUrl).trim().length > 0;
+}
+
+export function getEntitySlotProtection(entity) {
+  if (!entity) {
+    return {
+      isLocked: false,
+      hasExistingImage: false,
+      defaultIncluded: false,
+      canToggle: false,
+      protectionStatus: 'unmatched',
+    };
+  }
+  if (isEntityLocked(entity)) {
+    return {
+      isLocked: true,
+      hasExistingImage: entityHasImage(entity),
+      defaultIncluded: false,
+      canToggle: false,
+      protectionStatus: 'locked',
+    };
+  }
+  if (entityHasImage(entity)) {
+    return {
+      isLocked: false,
+      hasExistingImage: true,
+      defaultIncluded: false,
+      canToggle: true,
+      protectionStatus: 'has_image',
+    };
+  }
+  return {
+    isLocked: false,
+    hasExistingImage: false,
+    defaultIncluded: true,
+    canToggle: true,
+    protectionStatus: 'empty',
+  };
+}
+
 export function matchFilesToEntities(files = [], entities = []) {
   return Array.from(files || []).map((file, index) => {
+    const supported = isSupportedImageUploadFile(file);
     const { entity, matchMethod } = matchFilenameToEntity(file?.name || '', entities);
     const matchedEntityId = entity?.id ? String(entity.id) : '';
+    const protection = getEntitySlotProtection(entity);
+
     return {
       key: `${file?.name || 'file'}-${file?.size || 0}-${file?.lastModified || index}-${index}`,
       file,
       filename: String(file?.name || ''),
-      supported: isSupportedImageUploadFile(file),
+      supported,
       matchedEntityId,
       autoMatchedEntityId: matchedEntityId,
       matchMethod,
+      included: Boolean(supported && protection.defaultIncluded),
     };
   });
 }

@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import {
   formatEntityDisplayLabel,
+  getEntitySlotProtection,
+  isEntityLocked,
   matchFilesToEntities,
   sortEntitiesForAssignment,
 } from '../utils/bulkImageMatcher.js';
@@ -88,7 +90,9 @@ export default function BulkUploadImagesModal({
   const duplicateEntityIds = useMemo(() => {
     const counts = new Map();
     for (const row of rows) {
-      if (!row.matchedEntityId || row.status === 'uploaded') continue;
+      if (!row.included || !row.matchedEntityId || row.status === 'uploaded') continue;
+      const target = entityById.get(String(row.matchedEntityId));
+      if (!target || isEntityLocked(target)) continue;
       counts.set(row.matchedEntityId, (counts.get(row.matchedEntityId) || 0) + 1);
     }
     const dups = new Set();
@@ -96,7 +100,7 @@ export default function BulkUploadImagesModal({
       if (count > 1) dups.add(entId);
     }
     return dups;
-  }, [rows]);
+  }, [rows, entityById]);
 
   if (!isOpen || !book) return null;
 
@@ -160,12 +164,16 @@ export default function BulkUploadImagesModal({
 
   const handleAssignEntity = (rowKey, nextEntityId) => {
     if (isUploading) return;
+    const nextEntity = nextEntityId ? entityById.get(String(nextEntityId)) : null;
+    const protection = getEntitySlotProtection(nextEntity);
+
     setRows((prev) =>
       prev.map((row) =>
         row.key === rowKey
           ? {
               ...row,
               matchedEntityId: nextEntityId,
+              included: Boolean(row.supported && protection.defaultIncluded),
               status: row.status === 'error' ? 'pending' : row.status,
               errorMessage: '',
             }
@@ -175,12 +183,46 @@ export default function BulkUploadImagesModal({
     setBatchSummary(null);
   };
 
-  const pendingUploadRows = rows.filter(
-    (r) => r.status !== 'uploaded' && Boolean(r.matchedEntityId) && r.supported
-  );
+  const handleToggleIncluded = (rowKey) => {
+    if (isUploading) return;
+    setRows((prev) =>
+      prev.map((row) => {
+        if (row.key !== rowKey || !row.supported || row.status === 'uploaded') return row;
+        const target = row.matchedEntityId ? entityById.get(String(row.matchedEntityId)) : null;
+        if (!target || isEntityLocked(target)) {
+          return { ...row, included: false };
+        }
+        return {
+          ...row,
+          included: !row.included,
+          status: row.status === 'error' ? 'pending' : row.status,
+          errorMessage: '',
+        };
+      })
+    );
+    setBatchSummary(null);
+  };
+
+  const pendingUploadRows = rows.filter((r) => {
+    if (r.status === 'uploaded' || !r.supported || !r.matchedEntityId || !r.included) {
+      return false;
+    }
+    const target = entityById.get(String(r.matchedEntityId));
+    return Boolean(target) && !isEntityLocked(target);
+  });
+
   const autoMatchedCount = rows.filter(
     (r) => r.matchedEntityId && r.matchedEntityId === r.autoMatchedEntityId
   ).length;
+  const lockedSkippedCount = rows.filter((r) => {
+    if (r.status === 'uploaded' || !r.matchedEntityId) return false;
+    return isEntityLocked(entityById.get(String(r.matchedEntityId)));
+  }).length;
+  const existingSkippedCount = rows.filter((r) => {
+    if (r.status === 'uploaded' || !r.matchedEntityId || r.included) return false;
+    const target = entityById.get(String(r.matchedEntityId));
+    return getEntitySlotProtection(target).protectionStatus === 'has_image';
+  }).length;
   const unmatchedCount = rows.filter((r) => !r.matchedEntityId).length;
   const uploadedCount = rows.filter((r) => r.status === 'uploaded').length;
   const errorCount = rows.filter((r) => r.status === 'error').length;
@@ -198,6 +240,26 @@ export default function BulkUploadImagesModal({
     let failed = 0;
 
     for (const row of pendingUploadRows) {
+      const latestTarget = entityById.get(String(row.matchedEntityId));
+      if (!latestTarget || isEntityLocked(latestTarget)) {
+        failed += 1;
+        setRows((prev) =>
+          prev.map((item) =>
+            item.key === row.key
+              ? {
+                  ...item,
+                  included: false,
+                  status: 'error',
+                  errorMessage: 'Skipped (Locked)',
+                }
+              : item
+          )
+        );
+        completed += 1;
+        setProgress({ completed, total });
+        continue;
+      }
+
       setRows((prev) =>
         prev.map((item) =>
           item.key === row.key ? { ...item, status: 'uploading', errorMessage: '' } : item
@@ -231,7 +293,7 @@ export default function BulkUploadImagesModal({
       setProgress({ completed, total });
     }
 
-    const skippedCount = rows.filter((r) => !r.matchedEntityId || !r.supported).length;
+    const skippedCount = rows.length - total;
     setIsUploading(false);
     setBatchSummary({ uploadedCount: succeeded, failedCount: failed, skippedCount });
     onBatchComplete?.({ uploadedCount: succeeded, failedCount: failed, skippedCount });
@@ -299,7 +361,7 @@ export default function BulkUploadImagesModal({
                 Supports <code>.png</code>, <code>.jpg</code>, and <code>.webp</code>. Filenames
                 such as <code>character_john_doe.png</code> auto-match by{' '}
                 <code>{'{type}_{name}'}</code>, then fall back to <code>{'{name}'}</code> or entity{' '}
-                <code>id</code>.
+                <code>id</code>. Existing and locked images are protected from accidental overwrite.
               </p>
               <button
                 type="button"
@@ -321,6 +383,12 @@ export default function BulkUploadImagesModal({
                   </span>
                   {autoMatchedCount > 0 && (
                     <span className="badge badge-reused">{autoMatchedCount} auto-matched</span>
+                  )}
+                  {lockedSkippedCount > 0 && (
+                    <span className="badge badge-locked">{lockedSkippedCount} locked (skipped)</span>
+                  )}
+                  {existingSkippedCount > 0 && (
+                    <span className="badge badge-custom">{existingSkippedCount} already have image</span>
                   )}
                   {unmatchedCount > 0 && (
                     <span className="badge badge-custom">{unmatchedCount} unmatched</span>
@@ -359,9 +427,9 @@ export default function BulkUploadImagesModal({
                 <div className="banner banner-warning" style={{ marginBottom: 0 }}>
                   <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
                   <div>
-                    Multiple files are currently assigned to the same entity. Files upload in order,
-                    so the last file for that entity will overwrite earlier ones (or set extras to{' '}
-                    <strong>Skip</strong>).
+                    Multiple checked files are currently assigned to the same entity. Files upload
+                    in order, so the last file for that entity will overwrite earlier ones (or
+                    uncheck extras to skip).
                   </div>
                 </div>
               )}
@@ -405,8 +473,17 @@ export default function BulkUploadImagesModal({
                   const targetEntity = row.matchedEntityId
                     ? entityById.get(String(row.matchedEntityId))
                     : null;
-                  const isLockedTarget = Boolean(targetEntity?.metadata_json?.imageLocked);
+                  const protection = getEntitySlotProtection(targetEntity);
+                  const isLockedTarget = protection.isLocked;
+                  const hasExistingImage = protection.hasExistingImage;
                   const isUnmatched = !targetEntity;
+                  const canCheck =
+                    !isUploading &&
+                    row.status !== 'uploaded' &&
+                    row.supported &&
+                    Boolean(targetEntity) &&
+                    !isLockedTarget;
+                  const effectiveChecked = Boolean(row.included && Boolean(targetEntity) && !isLockedTarget && row.supported);
 
                   return (
                     <div
@@ -416,11 +493,37 @@ export default function BulkUploadImagesModal({
                           ? 'is-uploaded'
                           : row.status === 'error' || !row.supported
                             ? 'is-error'
-                            : isUnmatched
-                              ? 'is-unmatched'
-                              : ''
+                            : isLockedTarget
+                              ? 'is-locked-skip'
+                              : isUnmatched
+                                ? 'is-unmatched'
+                                : hasExistingImage && !effectiveChecked
+                                  ? 'is-existing-skip'
+                                  : ''
                       }`}
                     >
+                      <label
+                        className="bulk-upload-check-wrap"
+                        title={
+                          isLockedTarget
+                            ? 'Skipped (Locked) — unlock the entity image first to replace it'
+                            : hasExistingImage && !effectiveChecked
+                              ? 'Already has image — check to overwrite'
+                              : isUnmatched
+                                ? 'Select a target entity first'
+                                : 'Include in bulk upload'
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          className="bulk-upload-checkbox"
+                          checked={effectiveChecked}
+                          disabled={!canCheck}
+                          onChange={() => handleToggleIncluded(row.key)}
+                          aria-label={`Include ${row.filename} in bulk upload`}
+                        />
+                      </label>
+
                       <div className="bulk-upload-thumb">
                         {row.previewUrl ? (
                           <img src={row.previewUrl} alt={row.filename} />
@@ -460,22 +563,45 @@ export default function BulkUploadImagesModal({
                               <AlertTriangle size={12} />
                               Unsupported file type (PNG, JPG, WebP only)
                             </span>
-                          ) : (
+                          ) : isLockedTarget ? (
                             <>
                               <span
-                                className={`badge ${
-                                  isUnmatched ? 'badge-custom' : 'badge-reused'
-                                }`}
+                                className="badge badge-locked"
+                                title="Locked slots cannot be overwritten during bulk upload"
                               >
+                                <Lock size={11} />
+                                Skipped (Locked)
+                              </span>
+                              <span className="badge badge-reused">
+                                {formatEntityDisplayLabel(targetEntity)}
+                              </span>
+                            </>
+                          ) : hasExistingImage && !effectiveChecked ? (
+                            <>
+                              <span className="badge badge-custom">
+                                Already has image — skip
+                              </span>
+                              <span className="badge badge-reused">
                                 {getMatchMethodText(row, targetEntity)}
                               </span>
-                              {isLockedTarget && (
-                                <span className="badge badge-locked" title="Unlock this entity's image first to replace it">
-                                  <Lock size={11} />
-                                  Image Locked
-                                </span>
-                              )}
                             </>
+                          ) : hasExistingImage && effectiveChecked ? (
+                            <>
+                              <span className="badge badge-custom">
+                                Will overwrite existing image
+                              </span>
+                              <span className="badge badge-reused">
+                                {getMatchMethodText(row, targetEntity)}
+                              </span>
+                            </>
+                          ) : (
+                            <span
+                              className={`badge ${
+                                isUnmatched ? 'badge-custom' : 'badge-reused'
+                              }`}
+                            >
+                              {getMatchMethodText(row, targetEntity)}
+                            </span>
                           )}
                         </div>
                       </div>
@@ -497,7 +623,11 @@ export default function BulkUploadImagesModal({
                           {sortedEntities.map((ent) => (
                             <option key={ent.id} value={String(ent.id)}>
                               {formatEntityDisplayLabel(ent)}
-                              {ent.metadata_json?.imageLocked ? ' (Locked)' : ''}
+                              {ent.metadata_json?.imageLocked
+                                ? ' (Locked)'
+                                : ent.image_url
+                                  ? ' (Has image)'
+                                  : ''}
                             </option>
                           ))}
                         </select>

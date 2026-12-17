@@ -2593,7 +2593,7 @@
 
 .bulk-upload-row {
   display: grid;
-  grid-template-columns: 56px minmax(0, 1.3fr) minmax(220px, 1fr) auto;
+  grid-template-columns: 28px 56px minmax(0, 1.3fr) minmax(220px, 1fr) auto;
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
@@ -2602,9 +2602,36 @@
   background: var(--bg-surface);
 }
 
+.bulk-upload-check-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  cursor: pointer;
+}
+
+.bulk-upload-checkbox {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+
+.bulk-upload-checkbox:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 .bulk-upload-row.is-unmatched {
   background: #fffbeb;
   border-color: #f59e0b;
+}
+
+.bulk-upload-row.is-locked-skip,
+.bulk-upload-row.is-existing-skip {
+  background: var(--bg-inset);
+  border-color: var(--border-subtle);
 }
 
 .bulk-upload-row.is-uploaded {
@@ -2697,7 +2724,7 @@
 
 @media (max-width: 720px) {
   .bulk-upload-row {
-    grid-template-columns: 48px minmax(0, 1fr) auto;
+    grid-template-columns: 28px 48px minmax(0, 1fr) auto;
   }
 
   .bulk-upload-assign {
