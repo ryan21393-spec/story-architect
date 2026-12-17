@@ -4,6 +4,8 @@ import {
   STYLE_TAGS,
   buildBatchImagePromptsExport,
   buildFullImagePrompt,
+  downloadBookImagePromptsJson,
+  isEntityMissingImage,
 } from '../src/utils/imagePrompts.js';
 
 test('buildFullImagePrompt assembles name, description, visual prompt, and style tags', () => {
@@ -40,12 +42,13 @@ test('buildFullImagePrompt assembles name, description, visual prompt, and style
   assert.ok(locPrompt.includes(STYLE_TAGS));
 });
 
-test('buildBatchImagePromptsExport produces Colab-ready { id, type, name, prompt } array for all entities', () => {
+test('buildBatchImagePromptsExport exports only missing-image entities by default and supports exporting all', () => {
   const entities = [
     {
       id: '1',
       entity_type: 'character',
       name: 'Clara Vance',
+      image_url: null,
       visual_prompt: 'Keeper in wool coat',
       metadata_json: { latestSynopsis: 'Watches the sea.' },
     },
@@ -53,6 +56,7 @@ test('buildBatchImagePromptsExport produces Colab-ready { id, type, name, prompt
       id: '2',
       entity_type: 'location',
       name: 'Ashpoint Tower',
+      image_url: 'https://example.supabase.co/storage/v1/object/public/story-assets/ashpoint.webp',
       visual_prompt: 'Weathered granite lighthouse',
       metadata_json: { significance: 'Guides ships past reefs.' },
     },
@@ -60,6 +64,7 @@ test('buildBatchImagePromptsExport produces Colab-ready { id, type, name, prompt
       id: '3',
       entity_type: 'item',
       name: 'Brass Chronometer',
+      image_url: '   ',
       visual_prompt: 'Tarnished marine chronometer',
       metadata_json: { functionAndSignificance: 'Keeps signal intervals.' },
     },
@@ -72,14 +77,45 @@ test('buildBatchImagePromptsExport produces Colab-ready { id, type, name, prompt
     },
   ];
 
-  const exported = buildBatchImagePromptsExport(entities);
-  assert.equal(exported.length, 4);
-  for (const row of exported) {
+  assert.equal(isEntityMissingImage(entities[0]), true);
+  assert.equal(isEntityMissingImage(entities[1]), false);
+  assert.equal(isEntityMissingImage(entities[2]), true);
+  assert.equal(isEntityMissingImage(entities[3]), true);
+
+  // Default: only entities missing an image (ids 1, 3, 4; excludes id 2)
+  const missingOnly = buildBatchImagePromptsExport(entities);
+  assert.deepEqual(
+    missingOnly.map((row) => row.id),
+    ['1', '3', '4']
+  );
+  for (const row of missingOnly) {
     assert.deepEqual(Object.keys(row).sort(), ['id', 'name', 'prompt', 'type']);
     assert.ok(row.prompt.includes(row.name));
     assert.ok(row.prompt.includes(STYLE_TAGS));
   }
-  assert.equal(exported[0].id, '1');
-  assert.equal(exported[0].type, 'character');
-  assert.equal(exported[2].type, 'item');
+
+  // Optional full-book export
+  const allExported = buildBatchImagePromptsExport(entities, { onlyMissingImages: false });
+  assert.equal(allExported.length, 4);
+  assert.deepEqual(
+    allExported.map((row) => row.id),
+    ['1', '2', '3', '4']
+  );
+
+  const allCompletedResult = downloadBookImagePromptsJson({
+    bookTitle: 'Ashpoint',
+    entities: [entities[1]],
+  });
+  assert.equal(allCompletedResult.count, 0);
+  assert.equal(allCompletedResult.skippedDownload, true);
+  assert.equal(allCompletedResult.filename, 'ashpoint-missing-image-prompts.json');
+
+  const fullResult = downloadBookImagePromptsJson({
+    bookTitle: 'Ashpoint',
+    entities,
+    onlyMissingImages: false,
+  });
+  assert.equal(fullResult.count, 4);
+  assert.equal(fullResult.skippedDownload, false);
+  assert.equal(fullResult.filename, 'ashpoint-all-image-prompts.json');
 });

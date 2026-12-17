@@ -24,7 +24,7 @@ export function BookshelfView({
   error,
   health,
   aiGenUnlocked = false,
-  exportingPromptsBookId = null,
+  exportingPromptsTarget = null,
   loadingBulkUploadBookId = null,
   onOpenUnlockModal,
   onExportBookPrompts,
@@ -311,22 +311,44 @@ export function BookshelfView({
                       Open Story
                     </button>
                     {onExportBookPrompts && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={exportingPromptsBookId === book.id}
-                        onClick={() => onExportBookPrompts(book)}
-                        title="Download JSON array of { id, type, name, prompt } for Google Colab"
-                      >
-                        {exportingPromptsBookId === book.id ? (
-                          <Loader2 size={14} className="spin" />
-                        ) : (
-                          <Download size={14} />
-                        )}
-                        {exportingPromptsBookId === book.id
-                          ? 'Exporting…'
-                          : 'Export Image Prompts (JSON)'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={exportingPromptsTarget?.bookId === book.id}
+                          onClick={() => onExportBookPrompts(book, true)}
+                          title="Download JSON prompts only for entities currently missing an image"
+                        >
+                          {exportingPromptsTarget?.bookId === book.id &&
+                          exportingPromptsTarget?.onlyMissingImages ? (
+                            <Loader2 size={14} className="spin" />
+                          ) : (
+                            <Download size={14} />
+                          )}
+                          {exportingPromptsTarget?.bookId === book.id &&
+                          exportingPromptsTarget?.onlyMissingImages
+                            ? 'Exporting…'
+                            : 'Export Missing Prompts (JSON)'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={exportingPromptsTarget?.bookId === book.id}
+                          onClick={() => onExportBookPrompts(book, false)}
+                          title="Download JSON prompts for all entities in this book (regenerate from scratch)"
+                        >
+                          {exportingPromptsTarget?.bookId === book.id &&
+                          !exportingPromptsTarget?.onlyMissingImages ? (
+                            <Loader2 size={14} className="spin" />
+                          ) : (
+                            <Download size={14} />
+                          )}
+                          {exportingPromptsTarget?.bookId === book.id &&
+                          !exportingPromptsTarget?.onlyMissingImages
+                            ? 'Exporting…'
+                            : 'Export All Prompts (JSON)'}
+                        </button>
+                      </>
                     )}
                     {onOpenBulkUploadForBook && (
                       <button

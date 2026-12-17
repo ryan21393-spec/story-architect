@@ -8,6 +8,7 @@ import {
   getAchievementClassModifier,
   isDungeonCrawlerCarlBook,
 } from '../utils/bookFeatures.js';
+import { isEntityMissingImage } from '../utils/imagePrompts.js';
 
 export function EntityIndexView({
   mode, // 'characters' | 'world'
@@ -104,15 +105,28 @@ export function EntityIndexView({
         {(onExportImagePrompts || onBulkUploadImages) && (entities || []).length > 0 && (
           <div className="page-actions">
             {onExportImagePrompts && (
-              <button
-                type="button"
-                id="entity-index-export-prompts-btn"
-                className="btn btn-secondary btn-sm"
-                onClick={onExportImagePrompts}
-              >
-                <Download size={14} />
-                Export Image Prompts (JSON)
-              </button>
+              <>
+                <button
+                  type="button"
+                  id="entity-index-export-prompts-btn"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onExportImagePrompts(true)}
+                  title={`Download JSON prompts for ${(entities || []).filter(isEntityMissingImage).length} entities currently missing an image`}
+                >
+                  <Download size={14} />
+                  Export Missing Prompts (JSON)
+                </button>
+                <button
+                  type="button"
+                  id="entity-index-export-all-prompts-btn"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onExportImagePrompts(false)}
+                  title={`Download JSON prompts for all ${(entities || []).length} entities`}
+                >
+                  <Download size={14} />
+                  Export All Prompts (JSON)
+                </button>
+              </>
             )}
             {onBulkUploadImages && (
               <button

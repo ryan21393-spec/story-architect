@@ -96,8 +96,22 @@ export function buildFullImagePrompt({
   return parts.filter(Boolean).join(' ');
 }
 
-export function buildBatchImagePromptsExport(entities = []) {
-  return (entities || []).map((entity) => ({
+export function isEntityMissingImage(entity) {
+  if (!entity) return false;
+  const rawUrl = entity.image_url ?? entity.imageUrl ?? '';
+  return String(rawUrl).trim().length === 0;
+}
+
+export function buildBatchImagePromptsExport(
+  entities = [],
+  { onlyMissingImages = true } = {}
+) {
+  const list = Array.isArray(entities) ? entities : [];
+  const filtered = onlyMissingImages
+    ? list.filter((entity) => isEntityMissingImage(entity))
+    : list;
+
+  return filtered.map((entity) => ({
     id: entity.id,
     type: entity.entity_type,
     name: entity.name,
@@ -113,9 +127,19 @@ function slugifyFilename(title) {
   return clean || 'story-architect';
 }
 
-export function downloadBookImagePromptsJson({ bookTitle, entities }) {
-  const items = buildBatchImagePromptsExport(entities);
-  const filename = `${slugifyFilename(bookTitle)}-image-prompts.json`;
+export function downloadBookImagePromptsJson({
+  bookTitle,
+  entities,
+  onlyMissingImages = true,
+}) {
+  const items = buildBatchImagePromptsExport(entities, { onlyMissingImages });
+  const suffix = onlyMissingImages ? 'missing-image-prompts.json' : 'all-image-prompts.json';
+  const filename = `${slugifyFilename(bookTitle)}-${suffix}`;
+
+  if (items.length === 0) {
+    return { count: 0, filename, items, onlyMissingImages, skippedDownload: true };
+  }
+
   const jsonText = JSON.stringify(items, null, 2);
 
   if (typeof document !== 'undefined' && typeof URL !== 'undefined') {
@@ -130,5 +154,5 @@ export function downloadBookImagePromptsJson({ bookTitle, entities }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  return { count: items.length, filename, items };
+  return { count: items.length, filename, items, onlyMissingImages, skippedDownload: false };
 }

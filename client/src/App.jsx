@@ -33,6 +33,7 @@ import {
 import {
   downloadBookImagePromptsJson,
   getStoredImageGenPassword,
+  isEntityMissingImage,
   setStoredImageGenPassword,
 } from './utils/imagePrompts.js';
 import { BookshelfView } from './views/BookshelfView.jsx';
@@ -57,7 +58,7 @@ export default function App() {
   const [showGoogleDocsConfigModal, setShowGoogleDocsConfigModal] = useState(false);
   const [showUnlockAiModal, setShowUnlockAiModal] = useState(false);
   const [imageGenPassword, setImageGenPassword] = useState(() => getStoredImageGenPassword());
-  const [exportingPromptsBookId, setExportingPromptsBookId] = useState(null);
+  const [exportingPromptsTarget, setExportingPromptsTarget] = useState(null);
   const [loadingBulkUploadBookId, setLoadingBulkUploadBookId] = useState(null);
   const [bulkUploadTarget, setBulkUploadTarget] = useState(null);
   const [clipboardToast, setClipboardToast] = useState('');
@@ -444,30 +445,58 @@ export default function App() {
     showBriefToast('AI image generation locked.');
   }, [showBriefToast]);
 
-  const handleExportActiveBookPrompts = useCallback(() => {
-    if (!activeBook) return;
-    const result = downloadBookImagePromptsJson({
-      bookTitle: activeBook.title,
-      entities,
-    });
-    showBriefToast(`Exported ${result.count} image prompts to ${result.filename}`);
-  }, [activeBook, entities, showBriefToast]);
+  const handleExportActiveBookPrompts = useCallback(
+    (onlyMissingImages = true) => {
+      if (!activeBook) return;
+      const onlyMissing = onlyMissingImages !== false;
+      const result = downloadBookImagePromptsJson({
+        bookTitle: activeBook.title,
+        entities,
+        onlyMissingImages: onlyMissing,
+      });
+      if (result.count === 0) {
+        showBriefToast(
+          onlyMissing
+            ? `All ${entities.length} entities already have images. Use "Export All Prompts (JSON)" to regenerate from scratch.`
+            : 'No entities available to export.'
+        );
+        return;
+      }
+      showBriefToast(
+        `Exported ${result.count} ${onlyMissing ? 'missing ' : ''}image prompt${result.count === 1 ? '' : 's'} to ${result.filename}`
+      );
+    },
+    [activeBook, entities, showBriefToast]
+  );
 
   const handleExportBookPrompts = useCallback(
-    async (book) => {
+    async (book, onlyMissingImages = true) => {
       if (!book?.id) return;
-      setExportingPromptsBookId(book.id);
+      const onlyMissing = onlyMissingImages !== false;
+      setExportingPromptsTarget({ bookId: book.id, onlyMissingImages: onlyMissing });
       try {
         const data = await api.getBook(book.id);
+        const bookEntities = data?.entities || [];
         const result = downloadBookImagePromptsJson({
           bookTitle: data?.book?.title || book.title,
-          entities: data?.entities || [],
+          entities: bookEntities,
+          onlyMissingImages: onlyMissing,
         });
-        showBriefToast(`Exported ${result.count} image prompts to ${result.filename}`);
+        if (result.count === 0) {
+          showBriefToast(
+            onlyMissing
+              ? `All ${bookEntities.length} entities in "${book.title}" already have images. Use "Export All Prompts (JSON)" to export everything.`
+              : `No entities found in "${book.title}" to export.`
+          );
+          return;
+        }
+        showBriefToast(
+          `Exported ${result.count} ${onlyMissing ? 'missing ' : ''}image prompt${result.count === 1 ? '' : 's'} to ${result.filename}`
+        );
       } catch (err) {
         setBooksError(err.message || 'Failed to export image prompts.');
       } finally {
-        setExportingPromptsBookId((prev) => (prev === book.id ? null : prev));
+        setExportingPromptsTarget((prev) => (prev?.bookId === book.id ? null : prev));
       }
     },
     [showBriefToast]
@@ -850,11 +879,23 @@ export default function App() {
                 id="header-export-prompts-btn"
                 className="btn btn-secondary workshop-action-btn"
                 disabled={(entities || []).length === 0}
-                onClick={handleExportActiveBookPrompts}
-                title="Download JSON array of { id, type, name, prompt } for Google Colab"
+                onClick={() => handleExportActiveBookPrompts(true)}
+                title={`Download JSON array of { id, type, name, prompt } for ${(entities || []).filter(isEntityMissingImage).length} entities currently missing an image`}
               >
                 <Download size={16} aria-hidden="true" />
-                <span>Export Image Prompts (JSON)</span>
+                <span>Export Missing Prompts (JSON)</span>
+              </button>
+
+              <button
+                type="button"
+                id="header-export-all-prompts-btn"
+                className="btn btn-secondary workshop-action-btn"
+                disabled={(entities || []).length === 0}
+                onClick={() => handleExportActiveBookPrompts(false)}
+                title={`Download JSON array for all ${(entities || []).length} entities (regenerate full book from scratch)`}
+              >
+                <Download size={16} aria-hidden="true" />
+                <span>Export All Prompts (JSON)</span>
               </button>
 
               <button
@@ -1025,7 +1066,7 @@ export default function App() {
               error={booksError}
               health={health}
               aiGenUnlocked={Boolean(imageGenPassword)}
-              exportingPromptsBookId={exportingPromptsBookId}
+              exportingPromptsTarget={exportingPromptsTarget}
               loadingBulkUploadBookId={loadingBulkUploadBookId}
               onOpenUnlockModal={() => setShowUnlockAiModal(true)}
               onExportBookPrompts={handleExportBookPrompts}
