@@ -22,9 +22,14 @@ import {
 } from '../utils/chapterSplitter.js';
 import { PdfDetectionModeControl } from './PdfDetectionModeControl.jsx';
 
+import { parseSeriesOrderInput } from '../utils/bookSeries.js';
+
 export function ChapterReviewModal({
   initialTitle,
   initialAuthor,
+  initialSeriesName = '',
+  initialSeriesOrder = '',
+  existingSeriesNames = [],
   initialChapters,
   chapterDetectionMode = 'standard',
   onChangeDetectionMode,
@@ -36,6 +41,12 @@ export function ChapterReviewModal({
 }) {
   const [title, setTitle] = useState(initialTitle || 'Untitled Manuscript');
   const [author, setAuthor] = useState(initialAuthor || '');
+  const [seriesName, setSeriesName] = useState(initialSeriesName || '');
+  const [seriesOrderDraft, setSeriesOrderDraft] = useState(
+    initialSeriesOrder !== null && initialSeriesOrder !== undefined && initialSeriesOrder !== ''
+      ? String(initialSeriesOrder)
+      : ''
+  );
   const [chapters, setChapters] = useState(() => renumberChapters(initialChapters || []));
   const [expandedId, setExpandedId] = useState(chapters[0]?.id || null);
   const [splitHint, setSplitHint] = useState('');
@@ -96,9 +107,17 @@ export function ChapterReviewModal({
 
   const handleSave = () => {
     if (!title.trim() || chapters.length === 0) return;
+    const parsedOrder = parseSeriesOrderInput(seriesOrderDraft);
+    if (Number.isNaN(parsedOrder)) {
+      setSplitHint('Book # in Series must be a valid non-negative number (e.g., 1, 1.5, or 2).');
+      return;
+    }
+    const cleanSeriesName = seriesName.trim();
     onConfirmSave({
       title: title.trim(),
       author: author.trim(),
+      series_name: cleanSeriesName || null,
+      series_order: cleanSeriesName ? parsedOrder : null,
       chapters: chapters.map((ch, idx) => ({
         chapter_number: idx + 1,
         title: ch.title.trim() || `Chapter ${idx + 1}`,
@@ -172,6 +191,44 @@ export function ChapterReviewModal({
                 value={author}
                 onChange={(e) => setAuthor(e.target.value)}
                 placeholder="Author name"
+              />
+            </div>
+          </div>
+
+          <div className="form-row-2">
+            <div className="field-group">
+              <label className="field-label" htmlFor="review-book-series-name">
+                Series Name (optional)
+              </label>
+              <input
+                id="review-book-series-name"
+                className="text-input"
+                type="text"
+                list="review-series-suggestions"
+                value={seriesName}
+                onChange={(e) => setSeriesName(e.target.value)}
+                placeholder="Leave blank for standalone card"
+              />
+              <datalist id="review-series-suggestions">
+                {existingSeriesNames.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            </div>
+
+            <div className="field-group">
+              <label className="field-label" htmlFor="review-book-series-order">
+                Book # in Series (optional)
+              </label>
+              <input
+                id="review-book-series-order"
+                className="text-input"
+                type="number"
+                step="any"
+                min="0"
+                value={seriesOrderDraft}
+                onChange={(e) => setSeriesOrderDraft(e.target.value)}
+                placeholder="e.g., 1, 2, or 1.5"
               />
             </div>
           </div>

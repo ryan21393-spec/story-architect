@@ -14,7 +14,7 @@ import { splitTextIntoChapters } from '../utils/chapterSplitter.js';
 import { ChapterReviewModal } from '../components/ChapterReviewModal.jsx';
 import { PdfDetectionModeControl } from '../components/PdfDetectionModeControl.jsx';
 
-export function UploadView({ onBookSaved, onCancel }) {
+export function UploadView({ onBookSaved, onCancel, existingSeriesNames = [] }) {
   const [mode, setMode] = useState('file'); // 'file' | 'paste'
   const [chapterDetectionMode, setChapterDetectionMode] = useState('standard'); // 'standard' | 'centered-bold-top'
   const [lastUploadedFiles, setLastUploadedFiles] = useState([]);
@@ -26,6 +26,8 @@ export function UploadView({ onBookSaved, onCancel }) {
   // Paste form fields
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteAuthor, setPasteAuthor] = useState('');
+  const [pasteSeriesName, setPasteSeriesName] = useState('');
+  const [pasteSeriesOrder, setPasteSeriesOrder] = useState('');
   const [pasteText, setPasteText] = useState('');
 
   // Chapter Review Modal draft state
@@ -111,6 +113,8 @@ export function UploadView({ onBookSaved, onCancel }) {
     setReviewDraft({
       title: pasteTitle.trim() || 'Untitled Manuscript',
       author: pasteAuthor.trim(),
+      seriesName: pasteSeriesName.trim(),
+      seriesOrder: pasteSeriesOrder.trim(),
       chapters,
     });
   };
@@ -276,6 +280,44 @@ export function UploadView({ onBookSaved, onCancel }) {
             </div>
           </div>
 
+          <div className="form-row-2">
+            <div className="field-group">
+              <label className="field-label" htmlFor="paste-book-series-name">
+                Series Name (optional)
+              </label>
+              <input
+                id="paste-book-series-name"
+                className="text-input"
+                type="text"
+                list="paste-series-suggestions"
+                value={pasteSeriesName}
+                onChange={(e) => setPasteSeriesName(e.target.value)}
+                placeholder="Leave blank for standalone card"
+              />
+              <datalist id="paste-series-suggestions">
+                {existingSeriesNames.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            </div>
+
+            <div className="field-group">
+              <label className="field-label" htmlFor="paste-book-series-order">
+                Book # in Series (optional)
+              </label>
+              <input
+                id="paste-book-series-order"
+                className="text-input"
+                type="number"
+                step="any"
+                min="0"
+                value={pasteSeriesOrder}
+                onChange={(e) => setPasteSeriesOrder(e.target.value)}
+                placeholder="e.g., 1, 2, or 1.5"
+              />
+            </div>
+          </div>
+
           <div className="field-group">
             <label className="field-label" htmlFor="paste-raw-text">
               Full Story or Manuscript Text
@@ -307,6 +349,9 @@ export function UploadView({ onBookSaved, onCancel }) {
         <ChapterReviewModal
           initialTitle={reviewDraft.title}
           initialAuthor={reviewDraft.author}
+          initialSeriesName={reviewDraft.seriesName || ''}
+          initialSeriesOrder={reviewDraft.seriesOrder || ''}
+          existingSeriesNames={existingSeriesNames}
           initialChapters={reviewDraft.chapters}
           chapterDetectionMode={chapterDetectionMode}
           reparsingMode={reparsingMode}

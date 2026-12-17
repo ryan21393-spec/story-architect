@@ -1367,6 +1367,82 @@ test('POST /api/generate-image enforces IMAGE_GEN_PASSWORD via timingSafeEqual w
   });
 });
 
+test('POST /api/books, GET /api/books, and PATCH /api/books/:bookId persist and validate series_name and series_order', async () => {
+  const mockSupabase = createMockSupabaseService();
+  const mockGemini = createMockGeminiService();
+  const app = createApp({
+    config: {
+      nodeEnv: 'test',
+      supabaseSchema: 'story_architect',
+      supabaseBucketName: 'story-assets',
+      missingEnvVars: [],
+    },
+    supabaseService: mockSupabase,
+    geminiService: mockGemini,
+  });
+
+  await withServer(app, async (baseUrl) => {
+    const badCreate = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Invalid Series Book',
+        series_name: 'Chronicles',
+        series_order: -1,
+        chapters: [{ title: 'Ch 1', raw_text: 'Text.' }],
+      }),
+    });
+    assert.equal(badCreate.status, 400);
+
+    const createRes = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Floor Two Interlude',
+        author: 'Matt Dinniman',
+        series_name: 'Dungeon Crawler Carl',
+        series_order: 1.5,
+        chapters: [{ title: 'Chapter 1', raw_text: 'Opening scene.' }],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    assert.equal(created.book.series_name, 'Dungeon Crawler Carl');
+    assert.equal(created.book.series_order, 1.5);
+
+    const listRes = await fetch(`${baseUrl}/api/books`);
+    assert.equal(listRes.status, 200);
+    const listed = await listRes.json();
+    assert.equal(listed.books[0].series_name, 'Dungeon Crawler Carl');
+    assert.equal(listed.books[0].series_order, 1.5);
+
+    const patchRes = await fetch(`${baseUrl}/api/books/${created.book.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Floor Two Special',
+        series_name: 'DCC Saga',
+        series_order: 2,
+      }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patched = await patchRes.json();
+    assert.equal(patched.book.title, 'Floor Two Special');
+    assert.equal(patched.book.series_name, 'DCC Saga');
+    assert.equal(patched.book.series_order, 2);
+
+    const clearRes = await fetch(`${baseUrl}/api/books/${created.book.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ series_name: '' }),
+    });
+    assert.equal(clearRes.status, 200);
+    const cleared = await clearRes.json();
+    assert.equal(cleared.book.series_name, null);
+    assert.equal(cleared.book.series_order, null);
+  });
+});
+
 
 
 

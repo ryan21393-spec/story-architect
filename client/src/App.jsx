@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   BookMarked,
@@ -7,6 +7,7 @@ import {
   Download,
   GitBranch,
   Grid3X3,
+  Layers,
   Loader2,
   Lock,
   Menu,
@@ -25,6 +26,7 @@ import WorkshopArchitectDrawer from './components/WorkshopArchitectDrawer.jsx';
 import GoogleDocsConfigModal from './components/GoogleDocsConfigModal.jsx';
 import ImageGenUnlockModal from './components/ImageGenUnlockModal.jsx';
 import BulkUploadImagesModal from './components/BulkUploadImagesModal.jsx';
+import BookSettingsModal from './components/BookSettingsModal.jsx';
 import {
   hasDirectGoogleDocsIntegration,
   setRuntimeAppsScriptConfigured,
@@ -36,6 +38,10 @@ import {
   isEntityMissingImage,
   setStoredImageGenPassword,
 } from './utils/imagePrompts.js';
+import {
+  extractExistingSeriesNames,
+  formatSeriesOrderBadge,
+} from './utils/bookSeries.js';
 import { BookshelfView } from './views/BookshelfView.jsx';
 import { UploadView } from './views/UploadView.jsx';
 import { ChapterView } from './views/ChapterView.jsx';
@@ -51,6 +57,9 @@ export default function App() {
 
   // Navigation & responsive sidebar
   const [activeView, setActiveView] = useState('bookshelf'); // bookshelf | upload | chapter | characters | world | plot-grid | workshop-notes
+  const [groupBySeries, setGroupBySeries] = useState(true);
+  const [selectedSeriesKey, setSelectedSeriesKey] = useState(null);
+  const [bookSettingsTarget, setBookSettingsTarget] = useState(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showAddChapterModal, setShowAddChapterModal] = useState(false);
@@ -65,6 +74,8 @@ export default function App() {
   const [googleDocsConfigured, setGoogleDocsConfigured] = useState(() =>
     hasDirectGoogleDocsIntegration()
   );
+
+  const existingSeriesNames = useMemo(() => extractExistingSeriesNames(books), [books]);
 
   // Active book state
   const [activeBook, setActiveBook] = useState(null);
@@ -378,6 +389,41 @@ export default function App() {
     return res.book;
   }, []);
 
+  const handleSaveBookSettings = useCallback(
+    async (bookId, updates) => {
+      const res = await api.updateBook(bookId, updates);
+      if (res.book) {
+        setBooks((prev) =>
+          prev.map((b) =>
+            b.id === res.book.id
+              ? {
+                  ...b,
+                  title: res.book.title,
+                  author: res.book.author,
+                  series_name: res.book.series_name,
+                  series_order: res.book.series_order,
+                }
+              : b
+          )
+        );
+        setActiveBook((prev) =>
+          prev && prev.id === res.book.id
+            ? {
+                ...prev,
+                title: res.book.title,
+                author: res.book.author,
+                series_name: res.book.series_name,
+                series_order: res.book.series_order,
+              }
+            : prev
+        );
+        showBriefToast(`Saved settings for "${res.book.title}".`);
+      }
+      return res.book;
+    },
+    [showBriefToast]
+  );
+
   const handleRenameChapter = useCallback(
     async (chapterId, nextTitle) => {
       if (!activeBook?.id || !chapterId) return;
@@ -648,6 +694,9 @@ export default function App() {
 
   const handleSelectView = useCallback(
     (view) => {
+      if (view === 'bookshelf') {
+        setSelectedSeriesKey(null);
+      }
       setActiveView(view);
       scrollToPageTop();
     },
@@ -808,6 +857,24 @@ export default function App() {
           <div className="workspace-mode-bar" role="region" aria-label="Book Workspace Controls">
             <div className="workspace-mode-bar-left">
               <h2 className="workspace-book-title">{activeBook.title}</h2>
+              <button
+                type="button"
+                id="header-edit-series-btn"
+                className="workspace-series-btn"
+                onClick={() => setBookSettingsTarget(activeBook)}
+                title="Edit book title, author, series name, and book number"
+              >
+                <Layers size={14} aria-hidden="true" />
+                <span>
+                  {activeBook.series_name
+                    ? `${activeBook.series_name}${
+                        formatSeriesOrderBadge(activeBook.series_order)
+                          ? ` · ${formatSeriesOrderBadge(activeBook.series_order)}`
+                          : ''
+                      }`
+                    : 'Assign Series'}
+                </span>
+              </button>
               {activeBook.fork_chapter_number && (
                 <span className="workspace-fork-badge">
                   <GitBranch size={14} aria-hidden="true" />
@@ -959,6 +1026,7 @@ export default function App() {
             <UploadView
               onBookSaved={handleBookSaved}
               onCancel={() => setActiveView(activeBook ? 'chapter' : 'bookshelf')}
+              existingSeriesNames={existingSeriesNames}
             />
           ) : activeView === 'chapter' && activeBook ? (
             <ChapterView
@@ -1068,6 +1136,13 @@ export default function App() {
               aiGenUnlocked={Boolean(imageGenPassword)}
               exportingPromptsTarget={exportingPromptsTarget}
               loadingBulkUploadBookId={loadingBulkUploadBookId}
+              groupBySeries={groupBySeries}
+              selectedSeriesKey={selectedSeriesKey}
+              onToggleGroupBySeries={(next) => {
+                setGroupBySeries(next);
+                if (!next) setSelectedSeriesKey(null);
+              }}
+              onSelectSeries={setSelectedSeriesKey}
               onOpenUnlockModal={() => setShowUnlockAiModal(true)}
               onExportBookPrompts={handleExportBookPrompts}
               onOpenBulkUploadForBook={handleOpenBulkUploadForBook}
@@ -1075,6 +1150,7 @@ export default function App() {
               onStartUpload={() => setActiveView('upload')}
               onRefresh={loadBookshelf}
               onRenameBook={handleRenameBook}
+              onOpenBookSettings={(book) => setBookSettingsTarget(book)}
               onDeleteBook={handleDeleteBook}
             />
           )}
@@ -1108,6 +1184,14 @@ export default function App() {
         onClose={() => setShowUnlockAiModal(false)}
         onUnlock={handleUnlockAiImageGen}
         onLock={handleLockAiImageGen}
+      />
+
+      <BookSettingsModal
+        isOpen={Boolean(bookSettingsTarget)}
+        book={bookSettingsTarget}
+        existingSeriesNames={existingSeriesNames}
+        onClose={() => setBookSettingsTarget(null)}
+        onSaveBookSettings={handleSaveBookSettings}
       />
 
       <BulkUploadImagesModal

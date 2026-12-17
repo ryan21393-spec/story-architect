@@ -31,10 +31,10 @@ export const api = {
     return requestJson(`/api/books/${encodeURIComponent(bookId)}`);
   },
 
-  createBook({ title, author, chapters }) {
+  createBook({ title, author, chapters, series_name, series_order }) {
     return requestJson('/api/books', {
       method: 'POST',
-      body: JSON.stringify({ title, author, chapters }),
+      body: JSON.stringify({ title, author, chapters, series_name, series_order }),
     });
   },
 

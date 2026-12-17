@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS story_architect.books (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   title text NOT NULL,
   author text,
+  series_name text NULL,
+  series_order numeric NULL,
   mode text NOT NULL DEFAULT 'archive' CHECK (mode IN ('archive', 'workshop')),
   parent_book_id uuid NULL REFERENCES story_architect.books(id) ON DELETE SET NULL,
   fork_chapter_number integer NULL,
@@ -83,6 +85,9 @@ CREATE TABLE IF NOT EXISTS story_architect.workshop_notes (
 -- 4. Indexes & Uniqueness Constraints
 CREATE INDEX IF NOT EXISTS idx_story_architect_books_parent
   ON story_architect.books (parent_book_id);
+
+CREATE INDEX IF NOT EXISTS idx_story_architect_books_series
+  ON story_architect.books (lower(series_name), series_order);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_story_architect_chapters_book_num
   ON story_architect.chapters (book_id, chapter_number);

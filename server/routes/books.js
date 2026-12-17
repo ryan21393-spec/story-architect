@@ -6,6 +6,42 @@ import {
   sanitizeRollingState,
 } from '../services/rollingState.js';
 
+function parseSeriesFields(body = {}) {
+  const hasSeriesName = body.series_name !== undefined || body.seriesName !== undefined;
+  const rawSeriesName = body.series_name !== undefined ? body.series_name : body.seriesName;
+  const seriesName = hasSeriesName ? String(rawSeriesName ?? '').trim() || null : undefined;
+
+  const hasSeriesOrder = body.series_order !== undefined || body.seriesOrder !== undefined;
+  const rawSeriesOrder = body.series_order !== undefined ? body.series_order : body.seriesOrder;
+  let seriesOrder;
+
+  if (hasSeriesOrder) {
+    if (rawSeriesOrder === null || rawSeriesOrder === '' || rawSeriesOrder === undefined) {
+      seriesOrder = null;
+    } else {
+      const parsed = Number(rawSeriesOrder);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        return {
+          error: 'Series book number must be a valid non-negative number (e.g., 1, 1.5, 2).',
+        };
+      }
+      seriesOrder = parsed;
+    }
+  }
+
+  return { seriesName, seriesOrder, error: null };
+}
+
+function normalizeBookSeries(book) {
+  const rawOrder = book?.series_order;
+  const parsedOrder =
+    rawOrder === null || rawOrder === undefined || rawOrder === '' ? null : Number(rawOrder);
+  return {
+    series_name: String(book?.series_name || '').trim() || null,
+    series_order: parsedOrder !== null && Number.isFinite(parsedOrder) ? parsedOrder : null,
+  };
+}
+
 export function createBooksRouter({ supabaseService }) {
   const router = Router();
 
@@ -16,7 +52,9 @@ export function createBooksRouter({ supabaseService }) {
 
       const { data: books, error: booksError } = await db
         .from('books')
-        .select('id, title, author, mode, parent_book_id, fork_chapter_number, rolling_state, created_at')
+        .select(
+          'id, title, author, series_name, series_order, mode, parent_book_id, fork_chapter_number, rolling_state, created_at'
+        )
         .order('created_at', { ascending: false });
 
       if (booksError) {
@@ -92,6 +130,7 @@ export function createBooksRouter({ supabaseService }) {
         };
         return {
           ...book,
+          ...normalizeBookSeries(book),
           mode: book.mode || 'archive',
           rolling_state: sanitizeRollingState(book.rolling_state),
           stats: {
@@ -125,6 +164,11 @@ export function createBooksRouter({ supabaseService }) {
         return res.status(400).json({ error: 'At least one chapter is required.' });
       }
 
+      const seriesFields = parseSeriesFields(req.body);
+      if (seriesFields.error) {
+        return res.status(400).json({ error: seriesFields.error });
+      }
+
       const cleanedChapters = chapters
         .map((ch, idx) => ({
           chapter_number: idx + 1,
@@ -145,6 +189,9 @@ export function createBooksRouter({ supabaseService }) {
         .insert({
           title: title.trim(),
           author: String(author || '').trim() || null,
+          series_name: seriesFields.seriesName ?? null,
+          series_order:
+            seriesFields.seriesName === null ? null : (seriesFields.seriesOrder ?? null),
           mode: bookMode,
           rolling_state: DEFAULT_ROLLING_STATE,
         })
@@ -182,6 +229,7 @@ export function createBooksRouter({ supabaseService }) {
       res.status(201).json({
         book: {
           ...book,
+          ...normalizeBookSeries(book),
           mode: book.mode || bookMode,
           rolling_state: sanitizeRollingState(book.rolling_state),
         },
@@ -271,6 +319,7 @@ export function createBooksRouter({ supabaseService }) {
       res.json({
         book: {
           ...book,
+          ...normalizeBookSeries(book),
           mode: book.mode || 'archive',
           rolling_state: sanitizeRollingState(book.rolling_state),
         },
@@ -284,7 +333,7 @@ export function createBooksRouter({ supabaseService }) {
     }
   });
 
-  // PATCH /api/books/:bookId — Update book title, author, mode, or add a Plot Grid subplot column
+  // PATCH /api/books/:bookId — Update book title, author, series, mode, or add a Plot Grid subplot column
   router.patch('/:bookId', async (req, res, next) => {
     try {
       const db = supabaseService.requireClient();
@@ -294,9 +343,24 @@ export function createBooksRouter({ supabaseService }) {
       if (typeof req.body?.title === 'string' && req.body.title.trim()) {
         updates.title = req.body.title.trim();
       }
-      if (typeof req.body?.author === 'string') {
-        updates.author = req.body.author.trim() || null;
+      if (req.body?.author === null || typeof req.body?.author === 'string') {
+        updates.author = String(req.body.author || '').trim() || null;
       }
+
+      const seriesFields = parseSeriesFields(req.body);
+      if (seriesFields.error) {
+        return res.status(400).json({ error: seriesFields.error });
+      }
+      if (seriesFields.seriesName !== undefined) {
+        updates.series_name = seriesFields.seriesName;
+        if (seriesFields.seriesName === null && seriesFields.seriesOrder === undefined) {
+          updates.series_order = null;
+        }
+      }
+      if (seriesFields.seriesOrder !== undefined) {
+        updates.series_order = seriesFields.seriesOrder;
+      }
+
       if (req.body?.mode !== undefined) {
         if (req.body.mode !== 'archive' && req.body.mode !== 'workshop') {
           return res.status(400).json({
@@ -311,7 +375,7 @@ export function createBooksRouter({ supabaseService }) {
 
       if (!addSubplotColumn && Object.keys(updates).length === 0) {
         return res.status(400).json({
-          error: 'Provide a valid title, author, mode, or subplot column to update.',
+          error: 'Provide a valid title, author, series, mode, or subplot column to update.',
         });
       }
 
@@ -353,6 +417,7 @@ export function createBooksRouter({ supabaseService }) {
       res.json({
         book: {
           ...book,
+          ...normalizeBookSeries(book),
           mode: book.mode || 'archive',
           rolling_state: sanitizeRollingState(book.rolling_state),
         },
