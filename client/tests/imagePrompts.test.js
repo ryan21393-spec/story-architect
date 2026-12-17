@@ -5,6 +5,7 @@ import {
   buildBatchImagePromptsExport,
   buildFullImagePrompt,
   downloadBookImagePromptsJson,
+  formatExportEntityName,
   isEntityMissingImage,
 } from '../src/utils/imagePrompts.js';
 
@@ -42,7 +43,7 @@ test('buildFullImagePrompt assembles name, description, visual prompt, and style
   assert.ok(locPrompt.includes(STYLE_TAGS));
 });
 
-test('buildBatchImagePromptsExport exports only missing-image entities by default and supports exporting all', () => {
+test('buildBatchImagePromptsExport exports only missing-image entities by default and keeps setting/plot_scene names clean', () => {
   const entities = [
     {
       id: '1',
@@ -71,9 +72,18 @@ test('buildBatchImagePromptsExport exports only missing-image entities by defaul
     {
       id: '4',
       entity_type: 'setting',
-      name: 'Chapter 1 Setting',
+      name: 'Chapter 14 Setting',
+      first_chapter_number: 14,
       visual_prompt: 'Rain-swept lantern room',
-      metadata_json: { backdrop: 'Gale-swept Atlantic coast.' },
+      metadata_json: { backdrop: 'Gale-swept Atlantic coast.', chapterNumber: 14 },
+    },
+    {
+      id: '5',
+      entity_type: 'plot_scene',
+      name: 'Chapter 14 Plot Scene',
+      first_chapter_number: 14,
+      visual_prompt: 'Signal lamp shatters against granite wall',
+      metadata_json: { centralConflict: 'Reef rescue.', chapterNumber: 14 },
     },
   ];
 
@@ -82,24 +92,36 @@ test('buildBatchImagePromptsExport exports only missing-image entities by defaul
   assert.equal(isEntityMissingImage(entities[2]), true);
   assert.equal(isEntityMissingImage(entities[3]), true);
 
-  // Default: only entities missing an image (ids 1, 3, 4; excludes id 2)
+  assert.equal(formatExportEntityName(entities[3]), 'chapter_14');
+  assert.equal(formatExportEntityName(entities[4]), 'chapter_14');
+  assert.equal(
+    formatExportEntityName({ entity_type: 'setting', name: 'Prologue Setting', first_chapter_number: 1 }),
+    'prologue'
+  );
+
+  // Default: only entities missing an image (ids 1, 3, 4, 5; excludes id 2)
   const missingOnly = buildBatchImagePromptsExport(entities);
   assert.deepEqual(
     missingOnly.map((row) => row.id),
-    ['1', '3', '4']
+    ['1', '3', '4', '5']
   );
   for (const row of missingOnly) {
     assert.deepEqual(Object.keys(row).sort(), ['id', 'name', 'prompt', 'type']);
-    assert.ok(row.prompt.includes(row.name));
     assert.ok(row.prompt.includes(STYLE_TAGS));
   }
+  assert.equal(missingOnly[0].name, 'Clara Vance');
+  assert.equal(missingOnly[2].type, 'setting');
+  assert.equal(missingOnly[2].name, 'chapter_14');
+  assert.match(missingOnly[2].prompt, /Subject: Chapter 14 Setting\./);
+  assert.equal(missingOnly[3].type, 'plot_scene');
+  assert.equal(missingOnly[3].name, 'chapter_14');
 
   // Optional full-book export
   const allExported = buildBatchImagePromptsExport(entities, { onlyMissingImages: false });
-  assert.equal(allExported.length, 4);
+  assert.equal(allExported.length, 5);
   assert.deepEqual(
     allExported.map((row) => row.id),
-    ['1', '2', '3', '4']
+    ['1', '2', '3', '4', '5']
   );
 
   const allCompletedResult = downloadBookImagePromptsJson({
@@ -115,7 +137,7 @@ test('buildBatchImagePromptsExport exports only missing-image entities by defaul
     entities,
     onlyMissingImages: false,
   });
-  assert.equal(fullResult.count, 4);
+  assert.equal(fullResult.count, 5);
   assert.equal(fullResult.skippedDownload, false);
   assert.equal(fullResult.filename, 'ashpoint-all-image-prompts.json');
 });

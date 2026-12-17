@@ -83,11 +83,98 @@ export function sortEntitiesForAssignment(entities = []) {
   });
 }
 
+function stripDuplicateTypeFromFileSlug(fileSlug, typeSlug) {
+  if (!fileSlug || !typeSlug) return fileSlug;
+
+  let result = fileSlug;
+  const doublePrefix = `${typeSlug}_${typeSlug}_`;
+  while (result.startsWith(doublePrefix)) {
+    result = result.slice(typeSlug.length + 1);
+  }
+
+  if (result.startsWith(`${typeSlug}_`) && result.endsWith(`_${typeSlug}`)) {
+    const trimmed = result.slice(0, -(typeSlug.length + 1));
+    if (trimmed.length > typeSlug.length) {
+      result = trimmed;
+    }
+  }
+
+  if (typeSlug === 'plot_scene' && result.startsWith('plot_scene_')) {
+    for (const suffix of ['_plot_scene', '_plot', '_scene']) {
+      if (result.endsWith(suffix) && result.length > 'plot_scene'.length + suffix.length) {
+        result = result.slice(0, -suffix.length);
+        break;
+      }
+    }
+  }
+
+  return result;
+}
+
+function stripTypeWordsFromNameSlug(nameSlug, typeSlug) {
+  if (!nameSlug || !typeSlug) return nameSlug;
+
+  let result = nameSlug;
+  const suffixes =
+    typeSlug === 'plot_scene' ? ['plot_scene', 'plot', 'scene'] : [typeSlug];
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const word of suffixes) {
+      if (result.startsWith(`${word}_`) && result.length > word.length + 1) {
+        result = result.slice(word.length + 1);
+        changed = true;
+      }
+      if (result.endsWith(`_${word}`) && result.length > word.length + 1) {
+        result = result.slice(0, -(word.length + 1));
+        changed = true;
+      }
+    }
+  }
+
+  return result;
+}
+
+export function extractChapterNumberFromFilename(filename) {
+  const rawStem = stripFileExtension(filename);
+  const fileSlug = normalizeMatchSlug(rawStem);
+  const match =
+    fileSlug.match(/(?:^|_)chapter[_-]?(\d+)(?:$|_)/i) ||
+    rawStem.match(/chapter[\s_-]?(\d+)/i);
+  if (!match) return null;
+  const num = Number.parseInt(match[1], 10);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function findChapterEntityByTypeAndNumber(orderedEntities, targetType, chapterNumber) {
+  const candidates = orderedEntities.filter(
+    (ent) => String(ent?.entity_type || '').trim().toLowerCase() === targetType
+  );
+  if (candidates.length === 0) return null;
+
+  // Prefer entities whose explicit name mentions Chapter N (handles prologue chapter-number shifts)
+  const byName = candidates.find((ent) => {
+    const match = String(ent?.name || '').match(/chapter[\s_-]?(\d+)/i);
+    return match && Number.parseInt(match[1], 10) === chapterNumber;
+  });
+  if (byName) return byName;
+
+  // Fallback to stored chapterNumber metadata / first_chapter_number
+  return (
+    candidates.find((ent) => {
+      const num = Number(ent?.metadata_json?.chapterNumber || ent?.first_chapter_number);
+      return Number.isFinite(num) && num === chapterNumber;
+    }) || null
+  );
+}
+
 /**
  * Matches an uploaded image filename against a book's entities:
- * 1. Exact match on `{normalized_type}_{normalized_name}`
- * 2. Exact match on `{normalized_name}`
- * 3. Entity `id` present in the filename
+ * 1. Exact match on `{normalized_type}_{normalized_name}` (with duplicate leading/trailing type words stripped)
+ * 2. Chapter N `setting` / `plot_scene` match via `/chapter[_-]?(\d+)/i`
+ * 3. Exact match on `{normalized_name}`
+ * 4. Entity `id` present in the filename
  */
 export function matchFilenameToEntity(filename, entities = []) {
   const rawStem = stripFileExtension(filename);
@@ -100,17 +187,59 @@ export function matchFilenameToEntity(filename, entities = []) {
 
   const orderedEntities = sortEntitiesForAssignment(entities);
 
-  // Pass 1: Exact match on {normalized_type}_{normalized_name}
+  // Pass 1: Exact match on {normalized_type}_{normalized_name} (handling duplicate type words)
   for (const ent of orderedEntities) {
     const normType = normalizeMatchSlug(ent?.entity_type);
     const normName = normalizeMatchSlug(ent?.name);
+    const cleanName = stripTypeWordsFromNameSlug(normName, normType);
+
     const fullSlug = [normType, normName].filter(Boolean).join('_');
-    if (fullSlug && fileSlug === fullSlug) {
+    const cleanFullSlug = [normType, cleanName].filter(Boolean).join('_');
+    const cleanFileSlug = stripDuplicateTypeFromFileSlug(fileSlug, normType);
+
+    if (
+      (fullSlug && (fileSlug === fullSlug || cleanFileSlug === fullSlug)) ||
+      (cleanFullSlug && (fileSlug === cleanFullSlug || cleanFileSlug === cleanFullSlug))
+    ) {
       return { entity: ent, matchMethod: 'type_and_name' };
     }
   }
 
-  // Pass 2: Fallback exact match on {normalized_name}
+  // Pass 2: Extract chapter number for Setting & Plot Scene slots
+  const chapterNumber = extractChapterNumberFromFilename(filename);
+  if (chapterNumber !== null) {
+    const tokens = new Set(fileSlug.split('_').filter(Boolean));
+    const hasSetting = tokens.has('setting');
+    const hasPlotOrScene =
+      tokens.has('plot') ||
+      tokens.has('scene') ||
+      fileSlug.includes('plot_scene') ||
+      fileSlug.includes('plotscene');
+
+    let targetType = null;
+    if (hasPlotOrScene && !hasSetting) {
+      targetType = 'plot_scene';
+    } else if (hasSetting && !hasPlotOrScene) {
+      targetType = 'setting';
+    } else if (hasPlotOrScene && hasSetting) {
+      targetType = fileSlug.startsWith('plot') || fileSlug.startsWith('scene')
+        ? 'plot_scene'
+        : 'setting';
+    }
+
+    if (targetType) {
+      const matchedChapterEntity = findChapterEntityByTypeAndNumber(
+        orderedEntities,
+        targetType,
+        chapterNumber
+      );
+      if (matchedChapterEntity) {
+        return { entity: matchedChapterEntity, matchMethod: 'chapter_slot' };
+      }
+    }
+  }
+
+  // Pass 3: Fallback exact match on {normalized_name}
   for (const ent of orderedEntities) {
     const normName = normalizeMatchSlug(ent?.name);
     if (normName && fileSlug === normName) {
@@ -118,7 +247,7 @@ export function matchFilenameToEntity(filename, entities = []) {
     }
   }
 
-  // Pass 3: Fallback match if entity id is present in the filename
+  // Pass 4: Fallback match if entity id is present in the filename
   for (const ent of orderedEntities) {
     const idRaw = String(ent?.id ?? '').trim().toLowerCase();
     const idSlug = normalizeMatchSlug(idRaw);

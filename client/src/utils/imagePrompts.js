@@ -102,6 +102,48 @@ export function isEntityMissingImage(entity) {
   return String(rawUrl).trim().length === 0;
 }
 
+export function formatExportEntityName(entity) {
+  const rawName = String(entity?.name || '').trim();
+  const typeKey = String(entity?.entity_type || '').trim().toLowerCase();
+
+  if (typeKey === 'setting' || typeKey === 'plot_scene') {
+    const typeWordsPattern =
+      typeKey === 'setting'
+        ? /(?:^|[\s_-]+)setting(?:$|[\s_-]+)/gi
+        : /(?:^|[\s_-]+)(?:plot[\s_-]*scene|plot|scene)(?:$|[\s_-]+)/gi;
+
+    let stripped = rawName;
+    let prev;
+    do {
+      prev = stripped;
+      stripped = stripped.replace(typeWordsPattern, ' ').trim();
+    } while (stripped !== prev);
+
+    const slug = stripped
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+
+    if (slug) return slug;
+
+    const chNum = Number(entity?.metadata_json?.chapterNumber || entity?.first_chapter_number);
+    if (Number.isFinite(chNum) && chNum > 0) {
+      return `chapter_${chNum}`;
+    }
+  }
+
+  if (rawName && typeKey) {
+    const escapedType = typeKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const cleanOther = rawName
+      .replace(new RegExp(`^${escapedType}[\\s_:-]+`, 'i'), '')
+      .replace(new RegExp(`[\\s_-]+${escapedType}$`, 'i'), '')
+      .trim();
+    if (cleanOther) return cleanOther;
+  }
+
+  return rawName;
+}
+
 export function buildBatchImagePromptsExport(
   entities = [],
   { onlyMissingImages = true } = {}
@@ -114,7 +156,7 @@ export function buildBatchImagePromptsExport(
   return filtered.map((entity) => ({
     id: entity.id,
     type: entity.entity_type,
-    name: entity.name,
+    name: formatExportEntityName(entity),
     prompt: buildFullImagePrompt({ entity }),
   }));
 }

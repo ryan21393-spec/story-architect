@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  extractChapterNumberFromFilename,
   formatEntityDisplayLabel,
   isSupportedImageUploadFile,
   matchFilenameToEntity,
@@ -39,6 +40,21 @@ const SAMPLE_ENTITIES = [
     entity_type: 'setting',
     name: 'Chapter 1 Setting',
     first_chapter_number: 1,
+    metadata_json: { chapterNumber: 1 },
+  },
+  {
+    id: 'setting-ch14',
+    entity_type: 'setting',
+    name: 'Chapter 14 Setting',
+    first_chapter_number: 14,
+    metadata_json: { chapterNumber: 14 },
+  },
+  {
+    id: 'plot-ch14',
+    entity_type: 'plot_scene',
+    name: 'Chapter 14 Plot Scene',
+    first_chapter_number: 14,
+    metadata_json: { chapterNumber: 14 },
   },
   {
     id: '1',
@@ -71,6 +87,38 @@ test('matchFilenameToEntity prefers exact {normalized_type}_{normalized_name} ma
   const settingMatch = matchFilenameToEntity('SETTING--Chapter 1 Setting.png', SAMPLE_ENTITIES);
   assert.equal(settingMatch.entity?.id, 'setting-ch1');
   assert.equal(settingMatch.matchMethod, 'type_and_name');
+});
+
+test('matchFilenameToEntity matches chapter setting and plot_scene files with duplicate type words or chapter_<N>', () => {
+  assert.equal(extractChapterNumberFromFilename('setting_chapter_14_setting.png'), 14);
+  assert.equal(extractChapterNumberFromFilename('chapter14-plot.webp'), 14);
+
+  // Old Colab export naming (repeated type word)
+  const dupSetting = matchFilenameToEntity('setting_chapter_14_setting.png', SAMPLE_ENTITIES);
+  assert.equal(dupSetting.entity?.id, 'setting-ch14');
+
+  const dupPlotScene = matchFilenameToEntity('plot_scene_chapter_14_plot_scene.png', SAMPLE_ENTITIES);
+  assert.equal(dupPlotScene.entity?.id, 'plot-ch14');
+
+  // Clean new Colab export naming (no repeated type word)
+  const cleanSetting = matchFilenameToEntity('setting_chapter_14.png', SAMPLE_ENTITIES);
+  assert.equal(cleanSetting.entity?.id, 'setting-ch14');
+
+  const cleanPlotScene = matchFilenameToEntity('plot_scene_chapter_14.png', SAMPLE_ENTITIES);
+  assert.equal(cleanPlotScene.entity?.id, 'plot-ch14');
+
+  // Flexible chapter_<N> + keyword variations
+  const shortSetting = matchFilenameToEntity('chapter14_setting_final.jpg', SAMPLE_ENTITIES);
+  assert.equal(shortSetting.entity?.id, 'setting-ch14');
+  assert.equal(shortSetting.matchMethod, 'chapter_slot');
+
+  const shortPlot = matchFilenameToEntity('chapter-14-plot.png', SAMPLE_ENTITIES);
+  assert.equal(shortPlot.entity?.id, 'plot-ch14');
+  assert.equal(shortPlot.matchMethod, 'chapter_slot');
+
+  const shortScene = matchFilenameToEntity('chapter_14_scene.webp', SAMPLE_ENTITIES);
+  assert.equal(shortScene.entity?.id, 'plot-ch14');
+  assert.equal(shortScene.matchMethod, 'chapter_slot');
 });
 
 test('matchFilenameToEntity falls back to {normalized_name} and entity id without short-id false positives', () => {

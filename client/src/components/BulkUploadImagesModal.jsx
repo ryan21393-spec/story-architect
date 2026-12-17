@@ -27,6 +27,7 @@ function getMatchMethodText(row, entity) {
   const label = formatEntityDisplayLabel(entity);
   if (row.matchedEntityId === row.autoMatchedEntityId) {
     if (row.matchMethod === 'type_and_name') return `Matched → ${label}`;
+    if (row.matchMethod === 'chapter_slot') return `Chapter match → ${label}`;
     if (row.matchMethod === 'name') return `Name match → ${label}`;
     if (row.matchMethod === 'id') return `ID match → ${label}`;
   }
