@@ -13,6 +13,7 @@ import {
   NotebookPen,
   Sparkles,
   Unlock,
+  Upload,
   X,
 } from 'lucide-react';
 import { api } from './utils/api.js';
@@ -23,6 +24,7 @@ import ForkWhatIfModal from './components/ForkWhatIfModal.jsx';
 import WorkshopArchitectDrawer from './components/WorkshopArchitectDrawer.jsx';
 import GoogleDocsConfigModal from './components/GoogleDocsConfigModal.jsx';
 import ImageGenUnlockModal from './components/ImageGenUnlockModal.jsx';
+import BulkUploadImagesModal from './components/BulkUploadImagesModal.jsx';
 import {
   hasDirectGoogleDocsIntegration,
   setRuntimeAppsScriptConfigured,
@@ -56,6 +58,8 @@ export default function App() {
   const [showUnlockAiModal, setShowUnlockAiModal] = useState(false);
   const [imageGenPassword, setImageGenPassword] = useState(() => getStoredImageGenPassword());
   const [exportingPromptsBookId, setExportingPromptsBookId] = useState(null);
+  const [loadingBulkUploadBookId, setLoadingBulkUploadBookId] = useState(null);
+  const [bulkUploadTarget, setBulkUploadTarget] = useState(null);
   const [clipboardToast, setClipboardToast] = useState('');
   const [googleDocsConfigured, setGoogleDocsConfigured] = useState(() =>
     hasDirectGoogleDocsIntegration()
@@ -469,9 +473,54 @@ export default function App() {
     [showBriefToast]
   );
 
+  const handleOpenBulkUploadActiveBook = useCallback(() => {
+    if (!activeBook) return;
+    setBulkUploadTarget({ book: activeBook, entities });
+  }, [activeBook, entities]);
+
+  const handleOpenBulkUploadForBook = useCallback(async (book) => {
+    if (!book?.id) return;
+    setLoadingBulkUploadBookId(book.id);
+    try {
+      const data = await api.getBook(book.id);
+      setBulkUploadTarget({
+        book: data?.book || book,
+        entities: data?.entities || [],
+      });
+    } catch (err) {
+      setBooksError(err.message || 'Failed to load book entities for bulk upload.');
+    } finally {
+      setLoadingBulkUploadBookId((prev) => (prev === book.id ? null : prev));
+    }
+  }, []);
+
+  const handleBulkBatchComplete = useCallback(
+    ({ uploadedCount, failedCount }) => {
+      if (uploadedCount > 0) {
+        loadBookshelf();
+        showBriefToast(
+          failedCount > 0
+            ? `Bulk uploaded ${uploadedCount} images (${failedCount} failed).`
+            : `Bulk uploaded ${uploadedCount} image${uploadedCount === 1 ? '' : 's'}.`
+        );
+      }
+    },
+    [loadBookshelf, showBriefToast]
+  );
+
   const replaceEntityInState = useCallback((updatedEntity) => {
     if (!updatedEntity?.id) return;
     setEntities((prev) => prev.map((e) => (e.id === updatedEntity.id ? updatedEntity : e)));
+    setBulkUploadTarget((prev) =>
+      prev
+        ? {
+            ...prev,
+            entities: (prev.entities || []).map((e) =>
+              e.id === updatedEntity.id ? updatedEntity : e
+            ),
+          }
+        : prev
+    );
   }, []);
 
   const handleGenerateImage = useCallback(
@@ -810,6 +859,18 @@ export default function App() {
 
               <button
                 type="button"
+                id="header-bulk-upload-images-btn"
+                className="btn btn-secondary workshop-action-btn"
+                disabled={(entities || []).length === 0}
+                onClick={handleOpenBulkUploadActiveBook}
+                title="Select multiple generated images and auto-match them to characters, locations, items, and settings"
+              >
+                <Upload size={16} aria-hidden="true" />
+                <span>Bulk Upload Images</span>
+              </button>
+
+              <button
+                type="button"
                 id="header-unlock-ai-btn"
                 className={`btn workshop-action-btn ${imageGenPassword ? 'btn-locked' : 'btn-secondary'}`}
                 onClick={() => setShowUnlockAiModal(true)}
@@ -908,6 +969,7 @@ export default function App() {
                 showBriefToast(`Copied image prompt for "${name}" to clipboard.`)
               }
               onExportImagePrompts={handleExportActiveBookPrompts}
+              onBulkUploadImages={handleOpenBulkUploadActiveBook}
               onJumpToChapterNumber={handleJumpToChapterNumber}
             />
           ) : activeView === 'world' && activeBook ? (
@@ -927,6 +989,7 @@ export default function App() {
                 showBriefToast(`Copied image prompt for "${name}" to clipboard.`)
               }
               onExportImagePrompts={handleExportActiveBookPrompts}
+              onBulkUploadImages={handleOpenBulkUploadActiveBook}
               onJumpToChapterNumber={handleJumpToChapterNumber}
             />
           ) : activeView === 'plot-grid' && activeBook ? (
@@ -963,8 +1026,10 @@ export default function App() {
               health={health}
               aiGenUnlocked={Boolean(imageGenPassword)}
               exportingPromptsBookId={exportingPromptsBookId}
+              loadingBulkUploadBookId={loadingBulkUploadBookId}
               onOpenUnlockModal={() => setShowUnlockAiModal(true)}
               onExportBookPrompts={handleExportBookPrompts}
+              onOpenBulkUploadForBook={handleOpenBulkUploadForBook}
               onOpenBook={openBook}
               onStartUpload={() => setActiveView('upload')}
               onRefresh={loadBookshelf}
@@ -1002,6 +1067,15 @@ export default function App() {
         onClose={() => setShowUnlockAiModal(false)}
         onUnlock={handleUnlockAiImageGen}
         onLock={handleLockAiImageGen}
+      />
+
+      <BulkUploadImagesModal
+        isOpen={Boolean(bulkUploadTarget)}
+        book={bulkUploadTarget?.book || null}
+        entities={bulkUploadTarget?.entities || []}
+        onClose={() => setBulkUploadTarget(null)}
+        onUploadImage={handleUploadImage}
+        onBatchComplete={handleBulkBatchComplete}
       />
 
       {clipboardToast && (

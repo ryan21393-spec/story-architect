@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Trash2,
   Unlock,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -24,8 +25,10 @@ export function BookshelfView({
   health,
   aiGenUnlocked = false,
   exportingPromptsBookId = null,
+  loadingBulkUploadBookId = null,
   onOpenUnlockModal,
   onExportBookPrompts,
+  onOpenBulkUploadForBook,
   onOpenBook,
   onStartUpload,
   onRefresh,
@@ -323,6 +326,24 @@ export function BookshelfView({
                         {exportingPromptsBookId === book.id
                           ? 'Exporting…'
                           : 'Export Image Prompts (JSON)'}
+                      </button>
+                    )}
+                    {onOpenBulkUploadForBook && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={loadingBulkUploadBookId === book.id}
+                        onClick={() => onOpenBulkUploadForBook(book)}
+                        title="Select multiple generated images and auto-match them to characters, locations, items, and settings"
+                      >
+                        {loadingBulkUploadBookId === book.id ? (
+                          <Loader2 size={14} className="spin" />
+                        ) : (
+                          <Upload size={14} />
+                        )}
+                        {loadingBulkUploadBookId === book.id
+                          ? 'Loading…'
+                          : 'Bulk Upload Images'}
                       </button>
                     )}
                     <button

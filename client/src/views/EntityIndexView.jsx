@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Compass, Download, MapPin, Package, Search, Trophy, Users } from 'lucide-react';
+import { Compass, Download, MapPin, Package, Search, Trophy, Upload, Users } from 'lucide-react';
 import { VisualCard } from '../components/VisualCard.jsx';
 import { AdditionalNamesSection } from '../components/AdditionalNamesSection.jsx';
 import { getChapterDisplayInfo } from '../utils/chapterSplitter.js';
@@ -23,6 +23,7 @@ export function EntityIndexView({
   onToggleImageLock,
   onPromptCopied,
   onExportImagePrompts,
+  onBulkUploadImages,
   onJumpToChapterNumber,
 }) {
   const [search, setSearch] = useState('');
@@ -100,17 +101,30 @@ export function EntityIndexView({
           </p>
         </div>
 
-        {onExportImagePrompts && (entities || []).length > 0 && (
+        {(onExportImagePrompts || onBulkUploadImages) && (entities || []).length > 0 && (
           <div className="page-actions">
-            <button
-              type="button"
-              id="entity-index-export-prompts-btn"
-              className="btn btn-secondary btn-sm"
-              onClick={onExportImagePrompts}
-            >
-              <Download size={14} />
-              Export Image Prompts (JSON)
-            </button>
+            {onExportImagePrompts && (
+              <button
+                type="button"
+                id="entity-index-export-prompts-btn"
+                className="btn btn-secondary btn-sm"
+                onClick={onExportImagePrompts}
+              >
+                <Download size={14} />
+                Export Image Prompts (JSON)
+              </button>
+            )}
+            {onBulkUploadImages && (
+              <button
+                type="button"
+                id="entity-index-bulk-upload-btn"
+                className="btn btn-secondary btn-sm"
+                onClick={onBulkUploadImages}
+              >
+                <Upload size={14} />
+                Bulk Upload Images
+              </button>
+            )}
           </div>
         )}
       </header>
