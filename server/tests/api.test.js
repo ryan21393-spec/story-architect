@@ -1443,6 +1443,90 @@ test('POST /api/books, GET /api/books, and PATCH /api/books/:bookId persist and 
   });
 });
 
+test('GET /api/books and POST /api/books fall back cleanly if series columns are not yet migrated in Supabase', async () => {
+  const mockSupabase = createMockSupabaseService();
+  const baseFrom = mockSupabase.client.from;
+  mockSupabase.client.from = (tableName) => {
+    const builder = baseFrom(tableName);
+    if (tableName !== 'books') return builder;
+    const origSelect = builder.select.bind(builder);
+    const origInsert = builder.insert.bind(builder);
+    let hasSeriesSelect = false;
+    let hasSeriesWrite = false;
+    builder.select = (cols) => {
+      if (typeof cols === 'string' && cols.includes('series_name')) {
+        hasSeriesSelect = true;
+      }
+      return origSelect(cols);
+    };
+    builder.insert = (rows) => {
+      const first = Array.isArray(rows) ? rows[0] : rows;
+      if (first && ('series_name' in first || 'series_order' in first)) {
+        hasSeriesWrite = true;
+      }
+      return origInsert(rows);
+    };
+    const origThen = builder.then.bind(builder);
+    builder.then = (resolve, reject) => {
+      if (hasSeriesSelect || hasSeriesWrite) {
+        resolve({
+          data: null,
+          error: { code: '42703', message: 'column books.series_name does not exist' },
+        });
+        return;
+      }
+      return origThen(resolve, reject);
+    };
+    return builder;
+  };
+
+  const app = createApp({
+    config: {
+      nodeEnv: 'test',
+      supabaseSchema: 'story_architect',
+      supabaseBucketName: 'story-assets',
+      missingEnvVars: [],
+    },
+    supabaseService: mockSupabase,
+    geminiService: createMockGeminiService(),
+  });
+
+  await withServer(app, async (baseUrl) => {
+    // Normal book creation still works without series columns
+    const createRes = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Legacy Book',
+        chapters: [{ title: 'Ch 1', raw_text: 'Content.' }],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+
+    // Listing books succeeds instead of crashing with 500
+    const listRes = await fetch(`${baseUrl}/api/books`);
+    assert.equal(listRes.status, 200);
+    const listed = await listRes.json();
+    assert.equal(listed.books.length, 1);
+    assert.equal(listed.books[0].title, 'Legacy Book');
+    assert.equal(listed.books[0].series_name, null);
+
+    // Explicitly setting series_name before migration returns helpful 400 message
+    const seriesCreateRes = await fetch(`${baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Series Book',
+        series_name: 'New Series',
+        chapters: [{ title: 'Ch 1', raw_text: 'Content.' }],
+      }),
+    });
+    assert.equal(seriesCreateRes.status, 400);
+    const errPayload = await seriesCreateRes.json();
+    assert.match(errPayload.error, /20261217_book_series\.sql/);
+  });
+});
+
 
 
 

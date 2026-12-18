@@ -389,41 +389,6 @@ export default function App() {
     return res.book;
   }, []);
 
-  const handleSaveBookSettings = useCallback(
-    async (bookId, updates) => {
-      const res = await api.updateBook(bookId, updates);
-      if (res.book) {
-        setBooks((prev) =>
-          prev.map((b) =>
-            b.id === res.book.id
-              ? {
-                  ...b,
-                  title: res.book.title,
-                  author: res.book.author,
-                  series_name: res.book.series_name,
-                  series_order: res.book.series_order,
-                }
-              : b
-          )
-        );
-        setActiveBook((prev) =>
-          prev && prev.id === res.book.id
-            ? {
-                ...prev,
-                title: res.book.title,
-                author: res.book.author,
-                series_name: res.book.series_name,
-                series_order: res.book.series_order,
-              }
-            : prev
-        );
-        showBriefToast(`Saved settings for "${res.book.title}".`);
-      }
-      return res.book;
-    },
-    [showBriefToast]
-  );
-
   const handleRenameChapter = useCallback(
     async (chapterId, nextTitle) => {
       if (!activeBook?.id || !chapterId) return;
@@ -474,6 +439,41 @@ export default function App() {
       setClipboardToast('');
     }, 3500);
   }, []);
+
+  const handleSaveBookSettings = useCallback(
+    async (bookId, updates) => {
+      const res = await api.updateBook(bookId, updates);
+      if (res.book) {
+        setBooks((prev) =>
+          prev.map((b) =>
+            b.id === res.book.id
+              ? {
+                  ...b,
+                  title: res.book.title,
+                  author: res.book.author,
+                  series_name: res.book.series_name,
+                  series_order: res.book.series_order,
+                }
+              : b
+          )
+        );
+        setActiveBook((prev) =>
+          prev && prev.id === res.book.id
+            ? {
+                ...prev,
+                title: res.book.title,
+                author: res.book.author,
+                series_name: res.book.series_name,
+                series_order: res.book.series_order,
+              }
+            : prev
+        );
+        showBriefToast(`Saved settings for "${res.book.title}".`);
+      }
+      return res.book;
+    },
+    [showBriefToast]
+  );
 
   const handleUnlockAiImageGen = useCallback(
     async (password) => {

@@ -1,5 +1,18 @@
 import { createClient } from '@supabase/supabase-js';
 
+export function isMissingColumnError(error, columnPattern = null) {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const message = String(error.message || error || '');
+  const isColErr =
+    code === '42703' ||
+    code === 'PGRST204' ||
+    (/column/i.test(message) && /(does not exist|could not find)/i.test(message));
+  if (!isColErr) return false;
+  if (!columnPattern) return true;
+  return columnPattern.test(message);
+}
+
 export function formatSupabaseError(error, schemaName = 'story_architect') {
   if (!error) return 'Unknown Supabase error.';
   const code = error.code || '';
@@ -10,6 +23,13 @@ export function formatSupabaseError(error, schemaName = 'story_architect') {
       `Supabase schema "${schemaName}" is not exposed in your Data API. ` +
       `Run supabase/schema.sql and add "${schemaName}" under Supabase Dashboard → ` +
       `Project Settings → API → Exposed schemas.`
+    );
+  }
+
+  if (isMissingColumnError(error)) {
+    return (
+      `A database column is missing in schema "${schemaName}" (${message}). ` +
+      `Please run the latest SQL migration in supabase/migrations/ in your Supabase SQL Editor.`
     );
   }
 

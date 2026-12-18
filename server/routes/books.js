@@ -1,5 +1,9 @@
 import { Router } from 'express';
-import { fetchAllRows, formatSupabaseError } from '../services/supabase.js';
+import {
+  fetchAllRows,
+  formatSupabaseError,
+  isMissingColumnError,
+} from '../services/supabase.js';
 import {
   buildRollingStateFromChapters,
   DEFAULT_ROLLING_STATE,
@@ -50,12 +54,23 @@ export function createBooksRouter({ supabaseService }) {
     try {
       const db = supabaseService.requireClient();
 
-      const { data: books, error: booksError } = await db
+      let { data: books, error: booksError } = await db
         .from('books')
         .select(
           'id, title, author, series_name, series_order, mode, parent_book_id, fork_chapter_number, rolling_state, created_at'
         )
         .order('created_at', { ascending: false });
+
+      if (booksError && isMissingColumnError(booksError, /series_(name|order)/i)) {
+        const fallback = await db
+          .from('books')
+          .select(
+            'id, title, author, mode, parent_book_id, fork_chapter_number, rolling_state, created_at'
+          )
+          .order('created_at', { ascending: false });
+        books = fallback.data;
+        booksError = fallback.error;
+      }
 
       if (booksError) {
         return res.status(500).json({
@@ -184,19 +199,42 @@ export function createBooksRouter({ supabaseService }) {
 
       const bookMode = mode === 'workshop' ? 'workshop' : 'archive';
 
-      const { data: book, error: bookError } = await db
+      const baseInsertPayload = {
+        title: title.trim(),
+        author: String(author || '').trim() || null,
+        mode: bookMode,
+        rolling_state: DEFAULT_ROLLING_STATE,
+      };
+      const hasNonEmptySeries =
+        Boolean(seriesFields.seriesName) ||
+        (seriesFields.seriesOrder !== undefined && seriesFields.seriesOrder !== null);
+
+      let { data: book, error: bookError } = await db
         .from('books')
         .insert({
-          title: title.trim(),
-          author: String(author || '').trim() || null,
+          ...baseInsertPayload,
           series_name: seriesFields.seriesName ?? null,
           series_order:
             seriesFields.seriesName === null ? null : (seriesFields.seriesOrder ?? null),
-          mode: bookMode,
-          rolling_state: DEFAULT_ROLLING_STATE,
         })
         .select('*')
         .single();
+
+      if (bookError && isMissingColumnError(bookError, /series_(name|order)/i)) {
+        if (hasNonEmptySeries) {
+          return res.status(400).json({
+            error:
+              'Series columns (series_name, series_order) are not in Supabase yet. Please run supabase/migrations/20261217_book_series.sql in the Supabase SQL Editor.',
+          });
+        }
+        const fallbackInsert = await db
+          .from('books')
+          .insert(baseInsertPayload)
+          .select('*')
+          .single();
+        book = fallbackInsert.data;
+        bookError = fallbackInsert.error;
+      }
 
       if (bookError) {
         return res.status(500).json({
@@ -401,12 +439,35 @@ export function createBooksRouter({ supabaseService }) {
         });
       }
 
-      const { data: book, error } = await db
+      let { data: book, error } = await db
         .from('books')
         .update(updates)
         .eq('id', bookId)
         .select('*')
         .single();
+
+      if (error && isMissingColumnError(error, /series_(name|order)/i)) {
+        const tryingToSetSeries =
+          Boolean(updates.series_name) ||
+          (updates.series_order !== undefined && updates.series_order !== null);
+        if (tryingToSetSeries) {
+          return res.status(400).json({
+            error:
+              'Series columns (series_name, series_order) are not in Supabase yet. Please run supabase/migrations/20261217_book_series.sql in the Supabase SQL Editor.',
+          });
+        }
+        const { series_name: _sn, series_order: _so, ...nonSeriesUpdates } = updates;
+        if (Object.keys(nonSeriesUpdates).length > 0) {
+          const fallbackUpdate = await db
+            .from('books')
+            .update(nonSeriesUpdates)
+            .eq('id', bookId)
+            .select('*')
+            .single();
+          book = fallbackUpdate.data;
+          error = fallbackUpdate.error;
+        }
+      }
 
       if (error || !book) {
         return res.status(404).json({
