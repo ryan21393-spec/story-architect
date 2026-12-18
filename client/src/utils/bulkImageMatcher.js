@@ -169,39 +169,100 @@ function findChapterEntityByTypeAndNumber(orderedEntities, targetType, chapterNu
   );
 }
 
-/**
- * Matches an uploaded image filename against a book's entities:
- * 1. Exact match on `{normalized_type}_{normalized_name}` (with duplicate leading/trailing type words stripped)
- * 2. Chapter N `setting` / `plot_scene` match via `/chapter[_-]?(\d+)/i`
- * 3. Exact match on `{normalized_name}`
- * 4. Entity `id` present in the filename
- */
-export function matchFilenameToEntity(filename, entities = []) {
+export function createEntityMatcherIndex(entities = []) {
+  const orderedEntities = sortEntitiesForAssignment(entities);
+  const byTypeAndName = new Map();
+  const byName = new Map();
+  const byChapterNameSlot = new Map();
+  const byChapterMetaSlot = new Map();
+  const byIdExact = new Map();
+  const byIdSlug = new Map();
+  const longIdEntries = [];
+  const entityTypes = new Set();
+
+  for (const ent of orderedEntities) {
+    const normType = normalizeMatchSlug(ent?.entity_type);
+    const normName = normalizeMatchSlug(ent?.name);
+    if (normType) entityTypes.add(normType);
+
+    const cleanName = stripTypeWordsFromNameSlug(normName, normType);
+    const fullSlug = [normType, normName].filter(Boolean).join('_');
+    const cleanFullSlug = [normType, cleanName].filter(Boolean).join('_');
+
+    if (fullSlug && !byTypeAndName.has(fullSlug)) {
+      byTypeAndName.set(fullSlug, ent);
+    }
+    if (cleanFullSlug && !byTypeAndName.has(cleanFullSlug)) {
+      byTypeAndName.set(cleanFullSlug, ent);
+    }
+
+    if (normName && !byName.has(normName)) {
+      byName.set(normName, ent);
+    }
+
+    if (normType === 'setting' || normType === 'plot_scene') {
+      const nameMatch = String(ent?.name || '').match(/chapter[\s_-]?(\d+)/i);
+      if (nameMatch) {
+        const chNum = Number.parseInt(nameMatch[1], 10);
+        if (Number.isFinite(chNum) && chNum > 0) {
+          const slotKey = `${normType}::${chNum}`;
+          if (!byChapterNameSlot.has(slotKey)) byChapterNameSlot.set(slotKey, ent);
+        }
+      }
+      const metaChNum = Number(ent?.metadata_json?.chapterNumber || ent?.first_chapter_number);
+      if (Number.isFinite(metaChNum) && metaChNum > 0) {
+        const slotKey = `${normType}::${metaChNum}`;
+        if (!byChapterMetaSlot.has(slotKey)) byChapterMetaSlot.set(slotKey, ent);
+      }
+    }
+
+    const idRaw = String(ent?.id ?? '').trim().toLowerCase();
+    const idSlug = normalizeMatchSlug(idRaw);
+    if (idRaw && !byIdExact.has(idRaw)) {
+      byIdExact.set(idRaw, ent);
+    }
+    if (idSlug && !byIdSlug.has(idSlug)) {
+      byIdSlug.set(idSlug, ent);
+    }
+    if (idRaw.length >= 8 || idSlug.length >= 8) {
+      longIdEntries.push({ idRaw, idSlug, ent });
+    }
+  }
+
+  return {
+    orderedEntities,
+    entityTypes: Array.from(entityTypes),
+    byTypeAndName,
+    byName,
+    byChapterNameSlot,
+    byChapterMetaSlot,
+    byIdExact,
+    byIdSlug,
+    longIdEntries,
+  };
+}
+
+export function matchFilenameWithIndex(filename, index) {
   const rawStem = stripFileExtension(filename);
   const rawStemLower = rawStem.trim().toLowerCase();
   const fileSlug = normalizeMatchSlug(rawStem);
 
-  if ((!fileSlug && !rawStemLower) || !Array.isArray(entities) || entities.length === 0) {
+  if ((!fileSlug && !rawStemLower) || !index || index.orderedEntities.length === 0) {
     return { entity: null, matchMethod: null };
   }
 
-  const orderedEntities = sortEntitiesForAssignment(entities);
-
-  // Pass 1: Exact match on {normalized_type}_{normalized_name} (handling duplicate type words)
-  for (const ent of orderedEntities) {
-    const normType = normalizeMatchSlug(ent?.entity_type);
-    const normName = normalizeMatchSlug(ent?.name);
-    const cleanName = stripTypeWordsFromNameSlug(normName, normType);
-
-    const fullSlug = [normType, normName].filter(Boolean).join('_');
-    const cleanFullSlug = [normType, cleanName].filter(Boolean).join('_');
-    const cleanFileSlug = stripDuplicateTypeFromFileSlug(fileSlug, normType);
-
-    if (
-      (fullSlug && (fileSlug === fullSlug || cleanFileSlug === fullSlug)) ||
-      (cleanFullSlug && (fileSlug === cleanFullSlug || cleanFileSlug === cleanFullSlug))
-    ) {
-      return { entity: ent, matchMethod: 'type_and_name' };
+  // Pass 1: O(1) lookup on {normalized_type}_{normalized_name} (handling duplicate type words)
+  const directTypeMatch = index.byTypeAndName.get(fileSlug);
+  if (directTypeMatch) {
+    return { entity: directTypeMatch, matchMethod: 'type_and_name' };
+  }
+  for (const typeSlug of index.entityTypes) {
+    const cleanFileSlug = stripDuplicateTypeFromFileSlug(fileSlug, typeSlug);
+    if (cleanFileSlug !== fileSlug) {
+      const cleanMatch = index.byTypeAndName.get(cleanFileSlug);
+      if (cleanMatch && normalizeMatchSlug(cleanMatch.entity_type) === typeSlug) {
+        return { entity: cleanMatch, matchMethod: 'type_and_name' };
+      }
     }
   }
 
@@ -228,52 +289,60 @@ export function matchFilenameToEntity(filename, entities = []) {
     }
 
     if (targetType) {
-      const matchedChapterEntity = findChapterEntityByTypeAndNumber(
-        orderedEntities,
-        targetType,
-        chapterNumber
-      );
+      const slotKey = `${targetType}::${chapterNumber}`;
+      const matchedChapterEntity =
+        index.byChapterNameSlot.get(slotKey) || index.byChapterMetaSlot.get(slotKey) || null;
       if (matchedChapterEntity) {
         return { entity: matchedChapterEntity, matchMethod: 'chapter_slot' };
       }
     }
   }
 
-  // Pass 3: Fallback exact match on {normalized_name}
-  for (const ent of orderedEntities) {
-    const normName = normalizeMatchSlug(ent?.name);
-    if (normName && fileSlug === normName) {
-      return { entity: ent, matchMethod: 'name' };
+  // Pass 3: O(1) fallback lookup on {normalized_name}
+  const nameMatch = index.byName.get(fileSlug);
+  if (nameMatch) {
+    return { entity: nameMatch, matchMethod: 'name' };
+  }
+
+  // Pass 4: Fallback lookup if entity id is present in the filename
+  const exactIdMatch = index.byIdExact.get(rawStemLower) || index.byIdSlug.get(fileSlug);
+  if (exactIdMatch) {
+    return { entity: exactIdMatch, matchMethod: 'id' };
+  }
+
+  const slugTokens = fileSlug.split('_').filter(Boolean);
+  for (const tok of slugTokens) {
+    const tokenMatch = index.byIdSlug.get(tok);
+    if (tokenMatch) {
+      return { entity: tokenMatch, matchMethod: 'id' };
     }
   }
 
-  // Pass 4: Fallback match if entity id is present in the filename
-  for (const ent of orderedEntities) {
-    const idRaw = String(ent?.id ?? '').trim().toLowerCase();
-    const idSlug = normalizeMatchSlug(idRaw);
-    if (!idRaw && !idSlug) continue;
-
-    if (rawStemLower === idRaw || (idSlug && fileSlug === idSlug)) {
-      return { entity: ent, matchMethod: 'id' };
-    }
-
-    if (idRaw.length >= 8 && rawStemLower.includes(idRaw)) {
-      return { entity: ent, matchMethod: 'id' };
-    }
-
-    if (idSlug.length >= 8 && fileSlug.includes(idSlug)) {
-      return { entity: ent, matchMethod: 'id' };
-    }
-
-    if (idSlug) {
-      const tokenPattern = new RegExp(`(?:^|_)${escapeRegExp(idSlug)}(?:$|_)`);
-      if (tokenPattern.test(fileSlug)) {
-        return { entity: ent, matchMethod: 'id' };
-      }
+  for (const entry of index.longIdEntries) {
+    if (
+      (entry.idRaw.length >= 8 && rawStemLower.includes(entry.idRaw)) ||
+      (entry.idSlug.length >= 8 && fileSlug.includes(entry.idSlug))
+    ) {
+      return { entity: entry.ent, matchMethod: 'id' };
     }
   }
 
   return { entity: null, matchMethod: null };
+}
+
+/**
+ * Matches an uploaded image filename against a book's entities:
+ * 1. Exact match on `{normalized_type}_{normalized_name}` (with duplicate leading/trailing type words stripped)
+ * 2. Chapter N `setting` / `plot_scene` match via `/chapter[_-]?(\d+)/i`
+ * 3. Exact match on `{normalized_name}`
+ * 4. Entity `id` present in the filename
+ */
+export function matchFilenameToEntity(filename, entities = []) {
+  if (!Array.isArray(entities) || entities.length === 0) {
+    return { entity: null, matchMethod: null };
+  }
+  const index = createEntityMatcherIndex(entities);
+  return matchFilenameWithIndex(filename, index);
 }
 
 export function isEntityLocked(entity) {
@@ -323,22 +392,200 @@ export function getEntitySlotProtection(entity) {
   };
 }
 
-export function matchFilesToEntities(files = [], entities = []) {
-  return Array.from(files || []).map((file, index) => {
-    const supported = isSupportedImageUploadFile(file);
-    const { entity, matchMethod } = matchFilenameToEntity(file?.name || '', entities);
-    const matchedEntityId = entity?.id ? String(entity.id) : '';
-    const protection = getEntitySlotProtection(entity);
+export function buildMatchedFileRow(file, index, matcherIndex, keySuffix = '') {
+  const supported = isSupportedImageUploadFile(file);
+  const { entity, matchMethod } = matchFilenameWithIndex(file?.name || '', matcherIndex);
+  const matchedEntityId = entity?.id ? String(entity.id) : '';
+  const protection = getEntitySlotProtection(entity);
 
-    return {
-      key: `${file?.name || 'file'}-${file?.size || 0}-${file?.lastModified || index}-${index}`,
-      file,
-      filename: String(file?.name || ''),
-      supported,
-      matchedEntityId,
-      autoMatchedEntityId: matchedEntityId,
-      matchMethod,
-      included: Boolean(supported && protection.defaultIncluded),
-    };
+  return {
+    key: `${file?.name || 'file'}-${file?.size || 0}-${file?.lastModified || index}-${index}${keySuffix}`,
+    file,
+    filename: String(file?.name || ''),
+    supported,
+    matchedEntityId,
+    autoMatchedEntityId: matchedEntityId,
+    matchMethod,
+    included: Boolean(supported && protection.defaultIncluded),
+    forceOverwrite: false,
+  };
+}
+
+export function matchFilesToEntities(files = [], entities = []) {
+  const matcherIndex = createEntityMatcherIndex(entities);
+  return Array.from(files || []).map((file, index) =>
+    buildMatchedFileRow(file, index, matcherIndex)
+  );
+}
+
+export function yieldToMainThread(delayMs = 16) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, Math.max(0, Number(delayMs) || 0));
   });
+}
+
+export async function matchFilesToEntitiesAsync(
+  files = [],
+  entities = [],
+  { chunkSize = 100, onProgress, signal, keySuffix = '' } = {}
+) {
+  const list = Array.from(files || []);
+  const total = list.length;
+  const matcherIndex = createEntityMatcherIndex(entities);
+  const results = [];
+  const safeChunkSize = Math.max(10, Number(chunkSize) || 100);
+
+  for (let start = 0; start < total; start += safeChunkSize) {
+    if (signal?.aborted) break;
+    const end = Math.min(total, start + safeChunkSize);
+    for (let i = start; i < end; i += 1) {
+      results.push(buildMatchedFileRow(list[i], i, matcherIndex, keySuffix));
+    }
+    onProgress?.({ matched: end, total });
+    if (end < total) {
+      await yieldToMainThread(0);
+    }
+  }
+
+  return results;
+}
+
+export function chunkArray(items = [], batchSize = 15) {
+  const list = Array.isArray(items) ? items : Array.from(items || []);
+  const size = Math.max(1, Math.floor(Number(batchSize) || 15));
+  const chunks = [];
+  for (let i = 0; i < list.length; i += size) {
+    chunks.push(list.slice(i, i + size));
+  }
+  return chunks;
+}
+
+export function shouldSkipBatchRow(row, entity) {
+  if (!row) return { skip: true, reason: 'missing_row' };
+  if (row.status === 'uploaded') return { skip: true, reason: 'already_uploaded' };
+  if (!row.supported) return { skip: true, reason: 'unsupported' };
+  if (!row.matchedEntityId || !entity) return { skip: true, reason: 'unmatched' };
+  if (isEntityLocked(entity)) return { skip: true, reason: 'locked' };
+  if (!row.included) return { skip: true, reason: 'excluded' };
+  if (entityHasImage(entity) && !row.forceOverwrite) {
+    return { skip: true, reason: 'already_has_image' };
+  }
+  return { skip: false, reason: null };
+}
+
+/**
+ * Processes items in small sequential batches with a short async yield between batches,
+ * invoking onBatchComplete immediately after each batch so progress persists incrementally.
+ */
+export async function runImageBatchQueue({
+  items = [],
+  batchSize = 15,
+  yieldMs = 25,
+  shouldSkip,
+  processItem,
+  onBatchComplete,
+  onProgress,
+  signal,
+} = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const total = list.length;
+  const batches = chunkArray(list, batchSize);
+  const totalBatches = batches.length;
+
+  let processed = 0;
+  let succeeded = 0;
+  let failed = 0;
+  let skipped = 0;
+  let cancelled = false;
+
+  for (let batchIdx = 0; batchIdx < batches.length; batchIdx += 1) {
+    if (signal?.aborted) {
+      cancelled = true;
+      break;
+    }
+
+    const batch = batches[batchIdx];
+    const batchResults = [];
+
+    for (const item of batch) {
+      if (signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+
+      const skipCheck = shouldSkip ? shouldSkip(item) : { skip: false, reason: null };
+      if (skipCheck?.skip) {
+        skipped += 1;
+        processed += 1;
+        batchResults.push({ item, status: 'skipped', reason: skipCheck.reason || 'skipped' });
+        onProgress?.({
+          processed,
+          total,
+          succeeded,
+          failed,
+          skipped,
+          batchIndex: batchIdx + 1,
+          totalBatches,
+        });
+        continue;
+      }
+
+      try {
+        const result = await processItem(item, signal);
+        succeeded += 1;
+        processed += 1;
+        batchResults.push({ item, status: 'uploaded', result });
+      } catch (err) {
+        if (err?.name === 'AbortError' || signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        failed += 1;
+        processed += 1;
+        batchResults.push({ item, status: 'error', error: err });
+      }
+
+      onProgress?.({
+        processed,
+        total,
+        succeeded,
+        failed,
+        skipped,
+        batchIndex: batchIdx + 1,
+        totalBatches,
+      });
+    }
+
+    if (batchResults.length > 0) {
+      await onBatchComplete?.({
+        results: batchResults,
+        processed,
+        total,
+        succeeded,
+        failed,
+        skipped,
+        batchIndex: batchIdx + 1,
+        totalBatches,
+        cancelled,
+      });
+    }
+
+    if (cancelled || signal?.aborted) {
+      cancelled = true;
+      break;
+    }
+
+    if (batchIdx < batches.length - 1 && yieldMs > 0) {
+      await yieldToMainThread(yieldMs);
+    }
+  }
+
+  return {
+    processed,
+    total,
+    succeeded,
+    failed,
+    skipped,
+    cancelled,
+  };
 }

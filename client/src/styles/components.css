@@ -2858,3 +2858,132 @@
   color: var(--accent-primary);
 }
 
+/* Bulk Upload Filter Tabs, Pagination & Searchable Entity Picker */
+.bulk-upload-filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bulk-upload-filter-tabs .ingest-tab {
+  padding: 6px 12px;
+  font-size: 0.8rem;
+}
+
+.bulk-upload-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.bulk-entity-picker {
+  position: relative;
+  min-width: 0;
+}
+
+.bulk-picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bulk-picker-trigger:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.bulk-picker-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.bulk-picker-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 50;
+  width: min(360px, 85vw);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.bulk-picker-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  color: var(--ink-muted);
+}
+
+.bulk-picker-search {
+  border: none;
+  background: transparent;
+  width: 100%;
+  font-size: 0.84rem;
+  color: var(--ink-primary);
+  outline: none;
+}
+
+.bulk-picker-options {
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.bulk-picker-option {
+  border: none;
+  background: transparent;
+  padding: 8px 12px;
+  text-align: left;
+  font-size: 0.84rem;
+  color: var(--ink-primary);
+  cursor: pointer;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.bulk-picker-option:hover {
+  background: var(--bg-hover);
+}
+
+.bulk-picker-option.is-selected {
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.bulk-picker-empty {
+  padding: 10px 12px;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+  text-align: center;
+}
+
+@media (max-width: 720px) {
+  .bulk-entity-picker {
+    grid-column: 1 / -1;
+  }
+
+  .bulk-picker-popover {
+    left: 0;
+    right: auto;
+    width: 100%;
+  }
+}
+

@@ -42,6 +42,7 @@ import {
   extractExistingSeriesNames,
   formatSeriesOrderBadge,
 } from './utils/bookSeries.js';
+import { runImageBatchQueue } from './utils/bulkImageMatcher.js';
 import { BookshelfView } from './views/BookshelfView.jsx';
 import { UploadView } from './views/UploadView.jsx';
 import { ChapterView } from './views/ChapterView.jsx';
@@ -103,6 +104,7 @@ export default function App() {
   const [uploadingImageIds, setUploadingImageIds] = useState(() => new Set());
   const [lockingImageIds, setLockingImageIds] = useState(() => new Set());
   const [batchImageProgress, setBatchImageProgress] = useState(null);
+  const batchGenAbortRef = useRef(null);
 
   const loadBookshelf = useCallback(async () => {
     setLoadingBooks(true);
@@ -570,44 +572,66 @@ export default function App() {
   }, []);
 
   const handleBulkBatchComplete = useCallback(
-    ({ uploadedCount, failedCount }) => {
+    ({ uploadedCount, failedCount, cancelled }) => {
       if (uploadedCount > 0) {
         loadBookshelf();
-        showBriefToast(
-          failedCount > 0
-            ? `Bulk uploaded ${uploadedCount} images (${failedCount} failed).`
-            : `Bulk uploaded ${uploadedCount} image${uploadedCount === 1 ? '' : 's'}.`
-        );
+        if (cancelled) {
+          showBriefToast(
+            `Upload cancelled — ${uploadedCount} image${
+              uploadedCount === 1 ? '' : 's'
+            } already saved to Supabase.`
+          );
+        } else {
+          showBriefToast(
+            failedCount > 0
+              ? `Bulk uploaded ${uploadedCount} images (${failedCount} failed).`
+              : `Bulk uploaded ${uploadedCount} image${uploadedCount === 1 ? '' : 's'}.`
+          );
+        }
       }
     },
     [loadBookshelf, showBriefToast]
   );
 
-  const replaceEntityInState = useCallback((updatedEntity) => {
-    if (!updatedEntity?.id) return;
-    setEntities((prev) => prev.map((e) => (e.id === updatedEntity.id ? updatedEntity : e)));
+  const replaceEntitiesBatchInState = useCallback((updatedEntities = []) => {
+    const valid = (updatedEntities || []).filter((e) => e?.id);
+    if (valid.length === 0) return;
+    const byId = new Map(valid.map((e) => [e.id, e]));
+
+    setEntities((prev) => prev.map((e) => byId.get(e.id) || e));
     setBulkUploadTarget((prev) =>
       prev
         ? {
             ...prev,
-            entities: (prev.entities || []).map((e) =>
-              e.id === updatedEntity.id ? updatedEntity : e
-            ),
+            entities: (prev.entities || []).map((e) => byId.get(e.id) || e),
           }
         : prev
     );
   }, []);
 
+  const replaceEntityInState = useCallback(
+    (updatedEntity) => {
+      if (!updatedEntity?.id) return;
+      replaceEntitiesBatchInState([updatedEntity]);
+    },
+    [replaceEntitiesBatchInState]
+  );
+
   const handleGenerateImage = useCallback(
-    async (entityId, visualPrompt) => {
-      setBusyImageIds((prev) => new Set(prev).add(entityId));
+    async (entityId, visualPrompt, { signal, silent = false } = {}) => {
+      if (!silent) {
+        setBusyImageIds((prev) => new Set(prev).add(entityId));
+      }
       try {
         const res = await api.generateImage({
           entityId,
           visualPrompt,
           password: imageGenPassword,
+          signal,
         });
-        replaceEntityInState(res.entity);
+        if (!silent) {
+          replaceEntityInState(res.entity);
+        }
         return res.entity;
       } catch (err) {
         if (/locked/i.test(err?.message || '') && imageGenPassword) {
@@ -616,21 +640,23 @@ export default function App() {
         }
         throw err;
       } finally {
-        setBusyImageIds((prev) => {
-          const next = new Set(prev);
-          next.delete(entityId);
-          return next;
-        });
+        if (!silent) {
+          setBusyImageIds((prev) => {
+            const next = new Set(prev);
+            next.delete(entityId);
+            return next;
+          });
+        }
       }
     },
     [imageGenPassword, replaceEntityInState]
   );
 
   const handleUploadImage = useCallback(
-    async (entityId, file) => {
+    async (entityId, file, { signal } = {}) => {
       setUploadingImageIds((prev) => new Set(prev).add(entityId));
       try {
-        const res = await api.uploadImage({ entityId, file });
+        const res = await api.uploadImage({ entityId, file, signal });
         replaceEntityInState(res.entity);
         return res.entity;
       } finally {
@@ -643,6 +669,11 @@ export default function App() {
     },
     [replaceEntityInState]
   );
+
+  const handleUploadImageBatchItem = useCallback(async (entityId, file, { signal } = {}) => {
+    const res = await api.uploadImage({ entityId, file, signal });
+    return res.entity;
+  }, []);
 
   const handleToggleImageLock = useCallback(
     async (entityId, locked) => {
@@ -662,29 +693,59 @@ export default function App() {
     [replaceEntityInState]
   );
 
+  const handleCancelBatchImageGeneration = useCallback(() => {
+    batchGenAbortRef.current?.abort();
+  }, []);
+
   const handleGenerateAllForChapter = useCallback(
     async (chapterEntities) => {
       const unlocked = chapterEntities.filter((e) => !e.metadata_json?.imageLocked);
-      const missing = unlocked.filter((e) => !e.image_url);
+      const missing = unlocked.filter((e) => !String(e.image_url || '').trim());
       const targets = missing.length > 0 ? missing : unlocked;
       if (targets.length === 0) return;
 
-      setBatchImageProgress({ completed: 0, total: targets.length });
-      let completed = 0;
+      batchGenAbortRef.current?.abort();
+      const controller = new AbortController();
+      batchGenAbortRef.current = controller;
 
-      for (const ent of targets) {
-        try {
-          await handleGenerateImage(ent.id, ent.visual_prompt);
-        } catch {
-          // Continue generating remaining chapter cards even if one fails
-        }
-        completed += 1;
-        setBatchImageProgress({ completed, total: targets.length });
+      setBatchImageProgress({ completed: 0, total: targets.length, cancelling: false });
+
+      const summary = await runImageBatchQueue({
+        items: targets,
+        batchSize: 10,
+        yieldMs: 25,
+        signal: controller.signal,
+        processItem: (ent, signal) =>
+          handleGenerateImage(ent.id, ent.visual_prompt, { signal, silent: true }),
+        onProgress: ({ processed, total }) => {
+          setBatchImageProgress({
+            completed: processed,
+            total,
+            cancelling: controller.signal.aborted,
+          });
+        },
+        onBatchComplete: ({ results }) => {
+          const updated = results
+            .filter((r) => r.status === 'uploaded' && r.result?.id)
+            .map((r) => r.result);
+          if (updated.length > 0) {
+            replaceEntitiesBatchInState(updated);
+          }
+        },
+      });
+
+      if (batchGenAbortRef.current === controller) {
+        batchGenAbortRef.current = null;
       }
-
       setBatchImageProgress(null);
+
+      if (summary.cancelled) {
+        showBriefToast(
+          `Image generation cancelled — ${summary.succeeded} / ${summary.total} updated.`
+        );
+      }
     },
-    [handleGenerateImage]
+    [handleGenerateImage, replaceEntitiesBatchInState, showBriefToast]
   );
 
   const scrollToPageTop = useCallback(() => {
@@ -1059,6 +1120,7 @@ export default function App() {
                 showBriefToast(`Copied image prompt for "${name}" to clipboard.`)
               }
               onGenerateAllForChapter={handleGenerateAllForChapter}
+              onCancelBatchImageGeneration={handleCancelBatchImageGeneration}
               batchImageProgress={batchImageProgress}
             />
           ) : activeView === 'characters' && activeBook ? (
@@ -1199,7 +1261,8 @@ export default function App() {
         book={bulkUploadTarget?.book || null}
         entities={bulkUploadTarget?.entities || []}
         onClose={() => setBulkUploadTarget(null)}
-        onUploadImage={handleUploadImage}
+        onUploadImage={handleUploadImageBatchItem}
+        onBatchEntitiesSaved={replaceEntitiesBatchInState}
         onBatchComplete={handleBulkBatchComplete}
       />
 

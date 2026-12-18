@@ -110,7 +110,7 @@ export const api = {
     });
   },
 
-  generateImage({ entityId, visualPrompt, password }) {
+  generateImage({ entityId, visualPrompt, password, signal }) {
     let resolvedPassword = password;
     if (resolvedPassword === undefined) {
       try {
@@ -125,6 +125,7 @@ export const api = {
     const cleanPassword = String(resolvedPassword || '');
     return requestJson('/api/generate-image', {
       method: 'POST',
+      signal,
       headers: cleanPassword
         ? {
             'x-image-gen-password': cleanPassword,
@@ -138,12 +139,13 @@ export const api = {
     });
   },
 
-  uploadImage({ entityId, file }) {
+  uploadImage({ entityId, file, signal }) {
     const formData = new FormData();
     formData.append('entityId', entityId);
     formData.append('image', file);
     return requestJson('/api/upload-image', {
       method: 'POST',
+      signal,
       body: formData,
     });
   },

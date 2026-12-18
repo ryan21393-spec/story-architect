@@ -1,10 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ImagePlus,
   Loader2,
   Lock,
+  Search,
+  StopCircle,
   Trash2,
   Upload,
   X,
@@ -13,9 +18,16 @@ import {
   formatEntityDisplayLabel,
   getEntitySlotProtection,
   isEntityLocked,
-  matchFilesToEntities,
+  matchFilesToEntitiesAsync,
+  runImageBatchQueue,
+  shouldSkipBatchRow,
   sortEntitiesForAssignment,
 } from '../utils/bulkImageMatcher.js';
+
+const UPLOAD_BATCH_SIZE = 15;
+const UPLOAD_YIELD_MS = 25;
+const ROWS_PER_PAGE = 25;
+const PICKER_MAX_OPTIONS = 80;
 
 function formatBytes(bytes) {
   const num = Number(bytes) || 0;
@@ -36,22 +48,198 @@ function getMatchMethodText(row, entity) {
   return `Assigned → ${label}`;
 }
 
+const LazyFileThumb = memo(function LazyFileThumb({ file, filename }) {
+  const [url, setUrl] = useState('');
+
+  useEffect(() => {
+    if (!file || typeof URL === 'undefined' || !URL.createObjectURL) {
+      setUrl('');
+      return undefined;
+    }
+    const nextUrl = URL.createObjectURL(file);
+    setUrl(nextUrl);
+    return () => {
+      if (URL.revokeObjectURL) {
+        URL.revokeObjectURL(nextUrl);
+      }
+    };
+  }, [file]);
+
+  return (
+    <div className="bulk-upload-thumb">
+      {url ? (
+        <img src={url} alt={filename} loading="lazy" decoding="async" />
+      ) : (
+        <ImagePlus size={20} />
+      )}
+    </div>
+  );
+});
+
+function SearchableEntityPicker({
+  rowKey,
+  filename,
+  value,
+  targetEntity,
+  sortedEntities,
+  disabled,
+  needsAttention,
+  isOpen,
+  onToggleOpen,
+  onSelect,
+}) {
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) setQuery('');
+  }, [isOpen]);
+
+  const filteredOptions = useMemo(() => {
+    if (!isOpen) return [];
+    const q = query.trim().toLowerCase();
+    const matches = [];
+    for (const ent of sortedEntities) {
+      const label = formatEntityDisplayLabel(ent);
+      if (!q || label.toLowerCase().includes(q)) {
+        matches.push({ ent, label });
+        if (matches.length >= PICKER_MAX_OPTIONS) break;
+      }
+    }
+    return matches;
+  }, [isOpen, query, sortedEntities]);
+
+  const triggerLabel = targetEntity
+    ? `${formatEntityDisplayLabel(targetEntity)}${
+        targetEntity.metadata_json?.imageLocked
+          ? ' (Locked)'
+          : targetEntity.image_url
+            ? ' (Has image)'
+            : ''
+      }`
+    : '-- Skip this file --';
+
+  return (
+    <div className="bulk-entity-picker">
+      <button
+        type="button"
+        id={`assign-${rowKey}`}
+        className={`bulk-upload-select bulk-picker-trigger ${
+          needsAttention ? 'needs-attention' : ''
+        }`}
+        disabled={disabled}
+        onClick={() => onToggleOpen(isOpen ? null : rowKey)}
+        aria-expanded={isOpen}
+        aria-label={`Target entity for ${filename}: ${triggerLabel}`}
+        title={triggerLabel}
+      >
+        <span className="bulk-picker-trigger-label">{triggerLabel}</span>
+        <ChevronDown size={14} aria-hidden="true" style={{ flexShrink: 0 }} />
+      </button>
+
+      {isOpen && !disabled && (
+        <div className="bulk-picker-popover" role="listbox" aria-label={`Assign ${filename}`}>
+          <div className="bulk-picker-search-wrap">
+            <Search size={13} aria-hidden="true" />
+            <input
+              type="search"
+              className="bulk-picker-search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  onToggleOpen(null);
+                }
+              }}
+              placeholder={`Search ${sortedEntities.length} entities…`}
+              autoFocus
+            />
+          </div>
+
+          <div className="bulk-picker-options">
+            <button
+              type="button"
+              className={`bulk-picker-option ${!value ? 'is-selected' : ''}`}
+              onClick={() => {
+                onSelect(rowKey, '');
+                onToggleOpen(null);
+              }}
+            >
+              -- Skip this file --
+            </button>
+
+            {filteredOptions.map(({ ent, label }) => {
+              const entId = String(ent.id);
+              const suffix = ent.metadata_json?.imageLocked
+                ? ' (Locked)'
+                : ent.image_url
+                  ? ' (Has image)'
+                  : '';
+              return (
+                <button
+                  key={entId}
+                  type="button"
+                  className={`bulk-picker-option ${value === entId ? 'is-selected' : ''}`}
+                  onClick={() => {
+                    onSelect(rowKey, entId);
+                    onToggleOpen(null);
+                  }}
+                >
+                  {label}
+                  {suffix}
+                </button>
+              );
+            })}
+
+            {filteredOptions.length === 0 && (
+              <div className="bulk-picker-empty">No matching entities found.</div>
+            )}
+            {filteredOptions.length >= PICKER_MAX_OPTIONS && (
+              <div className="bulk-picker-empty">
+                Showing first {PICKER_MAX_OPTIONS} matches — type to narrow results.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function BulkUploadImagesModal({
   isOpen,
   book,
   entities = [],
   onClose,
   onUploadImage,
+  onBatchEntitiesSaved,
   onBatchComplete,
 }) {
   const fileInputRef = useRef(null);
-  const previewUrlsRef = useRef(new Set());
+  const uploadAbortRef = useRef(null);
+  const matchAbortRef = useRef(null);
+  const latestEntitiesRef = useRef(entities);
+  latestEntitiesRef.current = entities;
 
   const [rows, setRows] = useState([]);
   const [dragActive, setDragActive] = useState(false);
+  const [isMatching, setIsMatching] = useState(false);
+  const [matchingProgress, setMatchingProgress] = useState({ matched: 0, total: 0 });
   const [isUploading, setIsUploading] = useState(false);
-  const [progress, setProgress] = useState({ completed: 0, total: 0 });
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [progress, setProgress] = useState({
+    processed: 0,
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+    skipped: 0,
+    batchIndex: 0,
+    totalBatches: 0,
+  });
   const [batchSummary, setBatchSummary] = useState(null);
+  const [activeFilter, setActiveFilter] = useState('all'); // all | ready | unmatched | skipped | uploaded | failed
+  const [currentPage, setCurrentPage] = useState(1);
+  const [openPickerKey, setOpenPickerKey] = useState(null);
 
   const sortedEntities = useMemo(() => sortEntitiesForAssignment(entities), [entities]);
   const entityById = useMemo(() => {
@@ -62,104 +250,233 @@ export default function BulkUploadImagesModal({
     return map;
   }, [entities]);
 
-  const revokeAllPreviewUrls = () => {
-    if (typeof URL === 'undefined' || !URL.revokeObjectURL) return;
-    for (const url of previewUrlsRef.current) {
-      URL.revokeObjectURL(url);
-    }
-    previewUrlsRef.current.clear();
-  };
+  const latestEntityByIdRef = useRef(entityById);
+  latestEntityByIdRef.current = entityById;
 
   useEffect(() => {
     if (!isOpen) {
-      revokeAllPreviewUrls();
+      uploadAbortRef.current?.abort();
+      matchAbortRef.current?.abort();
       setRows([]);
       setDragActive(false);
+      setIsMatching(false);
+      setMatchingProgress({ matched: 0, total: 0 });
       setIsUploading(false);
-      setProgress({ completed: 0, total: 0 });
+      setIsCancelling(false);
+      setProgress({
+        processed: 0,
+        total: 0,
+        succeeded: 0,
+        failed: 0,
+        skipped: 0,
+        batchIndex: 0,
+        totalBatches: 0,
+      });
       setBatchSummary(null);
+      setActiveFilter('all');
+      setCurrentPage(1);
+      setOpenPickerKey(null);
     }
   }, [isOpen]);
 
   useEffect(() => {
     return () => {
-      revokeAllPreviewUrls();
+      uploadAbortRef.current?.abort();
+      matchAbortRef.current?.abort();
     };
   }, []);
 
-  const duplicateEntityIds = useMemo(() => {
-    const counts = new Map();
+  const rowEvaluations = useMemo(() => {
+    const readyRows = [];
+    const duplicateCounts = new Map();
+    let autoMatchedCount = 0;
+    let lockedSkippedCount = 0;
+    let existingSkippedCount = 0;
+    let unmatchedCount = 0;
+    let uploadedCount = 0;
+    let errorCount = 0;
+
     for (const row of rows) {
-      if (!row.included || !row.matchedEntityId || row.status === 'uploaded') continue;
-      const target = entityById.get(String(row.matchedEntityId));
-      if (!target || isEntityLocked(target)) continue;
-      counts.set(row.matchedEntityId, (counts.get(row.matchedEntityId) || 0) + 1);
+      const targetEntity = row.matchedEntityId
+        ? entityById.get(String(row.matchedEntityId))
+        : null;
+      const protection = getEntitySlotProtection(targetEntity);
+
+      if (row.matchedEntityId && row.matchedEntityId === row.autoMatchedEntityId) {
+        autoMatchedCount += 1;
+      }
+      if (row.status === 'uploaded') uploadedCount += 1;
+      if (row.status === 'error') errorCount += 1;
+      if (!targetEntity) unmatchedCount += 1;
+
+      if (row.status !== 'uploaded' && targetEntity) {
+        if (protection.isLocked) {
+          lockedSkippedCount += 1;
+        } else if (
+          protection.hasExistingImage &&
+          (!row.included || !row.forceOverwrite)
+        ) {
+          existingSkippedCount += 1;
+        }
+      }
+
+      const skipCheck = shouldSkipBatchRow(row, targetEntity);
+      if (!skipCheck.skip) {
+        readyRows.push(row);
+        duplicateCounts.set(
+          row.matchedEntityId,
+          (duplicateCounts.get(row.matchedEntityId) || 0) + 1
+        );
+      }
     }
-    const dups = new Set();
-    for (const [entId, count] of counts.entries()) {
-      if (count > 1) dups.add(entId);
+
+    const duplicateEntityIds = new Set();
+    for (const [entId, count] of duplicateCounts.entries()) {
+      if (count > 1) duplicateEntityIds.add(entId);
     }
-    return dups;
+
+    return {
+      readyRows,
+      duplicateEntityIds,
+      autoMatchedCount,
+      lockedSkippedCount,
+      existingSkippedCount,
+      unmatchedCount,
+      uploadedCount,
+      errorCount,
+    };
   }, [rows, entityById]);
+
+  const filteredRows = useMemo(() => {
+    if (activeFilter === 'all') return rows;
+    return rows.filter((row) => {
+      const target = row.matchedEntityId
+        ? entityById.get(String(row.matchedEntityId))
+        : null;
+      const protection = getEntitySlotProtection(target);
+      if (activeFilter === 'ready') {
+        return !shouldSkipBatchRow(row, target).skip;
+      }
+      if (activeFilter === 'unmatched') {
+        return !target;
+      }
+      if (activeFilter === 'skipped') {
+        return (
+          row.status !== 'uploaded' &&
+          Boolean(target) &&
+          (protection.isLocked ||
+            (protection.hasExistingImage && (!row.included || !row.forceOverwrite)) ||
+            !row.included)
+        );
+      }
+      if (activeFilter === 'uploaded') {
+        return row.status === 'uploaded';
+      }
+      if (activeFilter === 'failed') {
+        return row.status === 'error';
+      }
+      return true;
+    });
+  }, [rows, activeFilter, entityById]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / ROWS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStart = (safePage - 1) * ROWS_PER_PAGE;
+  const visibleRows = useMemo(
+    () => filteredRows.slice(pageStart, pageStart + ROWS_PER_PAGE),
+    [filteredRows, pageStart]
+  );
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
 
   if (!isOpen || !book) return null;
 
-  const appendFiles = (fileList) => {
+  const appendFiles = async (fileList) => {
     const incoming = Array.from(fileList || []);
-    if (incoming.length === 0) return;
+    if (incoming.length === 0 || isUploading || isMatching) return;
 
-    const matched = matchFilesToEntities(incoming, entities);
-    const enriched = matched.map((item, idx) => {
-      let previewUrl = '';
-      if (typeof URL !== 'undefined' && URL.createObjectURL && item.file) {
-        previewUrl = URL.createObjectURL(item.file);
-        previewUrlsRef.current.add(previewUrl);
-      }
-      return {
-        ...item,
-        key: `${item.key}-${Date.now()}-${idx}`,
-        previewUrl,
-        status: 'pending', // pending | uploading | uploaded | error
-        errorMessage: '',
-      };
-    });
+    matchAbortRef.current?.abort();
+    const controller = new AbortController();
+    matchAbortRef.current = controller;
 
-    setRows((prev) => [...prev, ...enriched]);
+    setIsMatching(true);
+    setMatchingProgress({ matched: 0, total: incoming.length });
     setBatchSummary(null);
+    setOpenPickerKey(null);
+
+    try {
+      const matched = await matchFilesToEntitiesAsync(
+        incoming,
+        latestEntitiesRef.current,
+        {
+          chunkSize: 100,
+          keySuffix: `-${Date.now()}`,
+          signal: controller.signal,
+          onProgress: ({ matched: count, total }) => {
+            setMatchingProgress({ matched: count, total });
+          },
+        }
+      );
+
+      if (controller.signal.aborted) return;
+
+      const enriched = matched.map((item) => ({
+        ...item,
+        status: 'pending', // pending | uploaded | skipped | error
+        errorMessage: '',
+      }));
+
+      setRows((prev) => [...prev, ...enriched]);
+      setCurrentPage(1);
+    } finally {
+      if (matchAbortRef.current === controller) {
+        matchAbortRef.current = null;
+      }
+      setIsMatching(false);
+    }
   };
 
   const handleFileInputChange = (e) => {
-    appendFiles(e.target.files);
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
+    if (files.length > 0) appendFiles(files);
   };
 
   const handleDrop = (e) => {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    if (isUploading) return;
+    if (isUploading || isMatching) return;
     appendFiles(e.dataTransfer?.files);
   };
 
   const handleRemoveRow = (rowKey) => {
     if (isUploading) return;
-    setRows((prev) => {
-      const target = prev.find((r) => r.key === rowKey);
-      if (target?.previewUrl && typeof URL !== 'undefined' && URL.revokeObjectURL) {
-        URL.revokeObjectURL(target.previewUrl);
-        previewUrlsRef.current.delete(target.previewUrl);
-      }
-      return prev.filter((r) => r.key !== rowKey);
-    });
+    setRows((prev) => prev.filter((r) => r.key !== rowKey));
+    if (openPickerKey === rowKey) setOpenPickerKey(null);
     setBatchSummary(null);
   };
 
   const handleClearAll = () => {
     if (isUploading) return;
-    revokeAllPreviewUrls();
     setRows([]);
     setBatchSummary(null);
-    setProgress({ completed: 0, total: 0 });
+    setActiveFilter('all');
+    setCurrentPage(1);
+    setOpenPickerKey(null);
+    setProgress({
+      processed: 0,
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      skipped: 0,
+      batchIndex: 0,
+      totalBatches: 0,
+    });
   };
 
   const handleAssignEntity = (rowKey, nextEntityId) => {
@@ -174,6 +491,7 @@ export default function BulkUploadImagesModal({
               ...row,
               matchedEntityId: nextEntityId,
               included: Boolean(row.supported && protection.defaultIncluded),
+              forceOverwrite: false,
               status: row.status === 'error' ? 'pending' : row.status,
               errorMessage: '',
             }
@@ -190,11 +508,14 @@ export default function BulkUploadImagesModal({
         if (row.key !== rowKey || !row.supported || row.status === 'uploaded') return row;
         const target = row.matchedEntityId ? entityById.get(String(row.matchedEntityId)) : null;
         if (!target || isEntityLocked(target)) {
-          return { ...row, included: false };
+          return { ...row, included: false, forceOverwrite: false };
         }
+        const nextIncluded = !row.included;
+        const protection = getEntitySlotProtection(target);
         return {
           ...row,
-          included: !row.included,
+          included: nextIncluded,
+          forceOverwrite: Boolean(nextIncluded && protection.hasExistingImage),
           status: row.status === 'error' ? 'pending' : row.status,
           errorMessage: '',
         };
@@ -203,104 +524,126 @@ export default function BulkUploadImagesModal({
     setBatchSummary(null);
   };
 
-  const pendingUploadRows = rows.filter((r) => {
-    if (r.status === 'uploaded' || !r.supported || !r.matchedEntityId || !r.included) {
-      return false;
-    }
-    const target = entityById.get(String(r.matchedEntityId));
-    return Boolean(target) && !isEntityLocked(target);
-  });
-
-  const autoMatchedCount = rows.filter(
-    (r) => r.matchedEntityId && r.matchedEntityId === r.autoMatchedEntityId
-  ).length;
-  const lockedSkippedCount = rows.filter((r) => {
-    if (r.status === 'uploaded' || !r.matchedEntityId) return false;
-    return isEntityLocked(entityById.get(String(r.matchedEntityId)));
-  }).length;
-  const existingSkippedCount = rows.filter((r) => {
-    if (r.status === 'uploaded' || !r.matchedEntityId || r.included) return false;
-    const target = entityById.get(String(r.matchedEntityId));
-    return getEntitySlotProtection(target).protectionStatus === 'has_image';
-  }).length;
-  const unmatchedCount = rows.filter((r) => !r.matchedEntityId).length;
-  const uploadedCount = rows.filter((r) => r.status === 'uploaded').length;
-  const errorCount = rows.filter((r) => r.status === 'error').length;
-
-  const handleStartUpload = async () => {
-    if (isUploading || pendingUploadRows.length === 0 || !onUploadImage) return;
-
-    const total = pendingUploadRows.length;
-    setIsUploading(true);
-    setProgress({ completed: 0, total });
-    setBatchSummary(null);
-
-    let completed = 0;
-    let succeeded = 0;
-    let failed = 0;
-
-    for (const row of pendingUploadRows) {
-      const latestTarget = entityById.get(String(row.matchedEntityId));
-      if (!latestTarget || isEntityLocked(latestTarget)) {
-        failed += 1;
-        setRows((prev) =>
-          prev.map((item) =>
-            item.key === row.key
-              ? {
-                  ...item,
-                  included: false,
-                  status: 'error',
-                  errorMessage: 'Skipped (Locked)',
-                }
-              : item
-          )
-        );
-        completed += 1;
-        setProgress({ completed, total });
-        continue;
-      }
-
-      setRows((prev) =>
-        prev.map((item) =>
-          item.key === row.key ? { ...item, status: 'uploading', errorMessage: '' } : item
-        )
-      );
-
-      try {
-        await onUploadImage(row.matchedEntityId, row.file);
-        succeeded += 1;
-        setRows((prev) =>
-          prev.map((item) =>
-            item.key === row.key ? { ...item, status: 'uploaded', errorMessage: '' } : item
-          )
-        );
-      } catch (err) {
-        failed += 1;
-        setRows((prev) =>
-          prev.map((item) =>
-            item.key === row.key
-              ? {
-                  ...item,
-                  status: 'error',
-                  errorMessage: err?.message || 'Upload failed.',
-                }
-              : item
-          )
-        );
-      }
-
-      completed += 1;
-      setProgress({ completed, total });
-    }
-
-    const skippedCount = rows.length - total;
-    setIsUploading(false);
-    setBatchSummary({ uploadedCount: succeeded, failedCount: failed, skippedCount });
-    onBatchComplete?.({ uploadedCount: succeeded, failedCount: failed, skippedCount });
+  const handleCancelUpload = () => {
+    if (!isUploading || isCancelling) return;
+    setIsCancelling(true);
+    uploadAbortRef.current?.abort();
   };
 
+  const handleStartUpload = async () => {
+    const queue = rowEvaluations.readyRows;
+    if (isUploading || isMatching || queue.length === 0 || !onUploadImage) return;
+
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
+    const total = queue.length;
+    const totalBatches = Math.ceil(total / UPLOAD_BATCH_SIZE);
+
+    setIsUploading(true);
+    setIsCancelling(false);
+    setOpenPickerKey(null);
+    setProgress({
+      processed: 0,
+      total,
+      succeeded: 0,
+      failed: 0,
+      skipped: 0,
+      batchIndex: 1,
+      totalBatches,
+    });
+    setBatchSummary(null);
+
+    const summary = await runImageBatchQueue({
+      items: queue,
+      batchSize: UPLOAD_BATCH_SIZE,
+      yieldMs: UPLOAD_YIELD_MS,
+      signal: controller.signal,
+      shouldSkip: (row) => {
+        const liveEntity = latestEntityByIdRef.current.get(String(row.matchedEntityId));
+        return shouldSkipBatchRow(row, liveEntity);
+      },
+      processItem: async (row, signal) => {
+        return onUploadImage(row.matchedEntityId, row.file, { signal });
+      },
+      onProgress: (nextProgress) => {
+        setProgress(nextProgress);
+      },
+      onBatchComplete: ({ results }) => {
+        const statusByKey = new Map();
+        const savedEntities = [];
+
+        for (const r of results) {
+          if (r.status === 'uploaded') {
+            statusByKey.set(r.item.key, { status: 'uploaded', errorMessage: '' });
+            if (r.result?.id) savedEntities.push(r.result);
+          } else if (r.status === 'error') {
+            statusByKey.set(r.item.key, {
+              status: 'error',
+              errorMessage: r.error?.message || 'Upload failed.',
+            });
+          } else if (r.status === 'skipped') {
+            statusByKey.set(r.item.key, {
+              status: r.reason === 'already_uploaded' ? 'uploaded' : 'pending',
+              errorMessage: '',
+            });
+          }
+        }
+
+        if (savedEntities.length > 0) {
+          onBatchEntitiesSaved?.(savedEntities);
+        }
+
+        if (statusByKey.size > 0) {
+          setRows((prev) =>
+            prev.map((item) => {
+              const next = statusByKey.get(item.key);
+              return next ? { ...item, ...next } : item;
+            })
+          );
+        }
+      },
+    });
+
+    if (uploadAbortRef.current === controller) {
+      uploadAbortRef.current = null;
+    }
+
+    const totalSkipped =
+      rows.length - summary.succeeded - summary.failed;
+
+    setIsUploading(false);
+    setIsCancelling(false);
+    setBatchSummary({
+      uploadedCount: summary.succeeded,
+      failedCount: summary.failed,
+      skippedCount: Math.max(0, totalSkipped),
+      cancelled: summary.cancelled,
+    });
+    onBatchComplete?.({
+      uploadedCount: summary.succeeded,
+      failedCount: summary.failed,
+      skippedCount: Math.max(0, totalSkipped),
+      cancelled: summary.cancelled,
+    });
+  };
+
+  const {
+    readyRows,
+    duplicateEntityIds,
+    autoMatchedCount,
+    lockedSkippedCount,
+    existingSkippedCount,
+    unmatchedCount,
+    uploadedCount,
+    errorCount,
+  } = rowEvaluations;
+
+  const pendingUploadCount = readyRows.length;
   const progressPct =
-    progress.total > 0 ? Math.min(100, Math.round((progress.completed / progress.total) * 100)) : 0;
+    progress.total > 0
+      ? Math.min(100, Math.round((progress.processed / progress.total) * 100))
+      : 0;
 
   return (
     <div
@@ -309,7 +652,7 @@ export default function BulkUploadImagesModal({
       aria-modal="true"
       aria-labelledby="bulk-upload-images-title"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isUploading) onClose();
+        if (e.target === e.currentTarget && !isUploading && !isMatching) onClose();
       }}
     >
       <div className="modal-dialog modal-wide">
@@ -325,7 +668,7 @@ export default function BulkUploadImagesModal({
             type="button"
             className="icon-btn"
             onClick={onClose}
-            disabled={isUploading}
+            disabled={isUploading || isMatching}
             aria-label="Close Bulk Upload Images dialog"
           >
             <X size={20} />
@@ -343,6 +686,18 @@ export default function BulkUploadImagesModal({
             onChange={handleFileInputChange}
           />
 
+          {isMatching && (
+            <div className="banner banner-info" style={{ marginBottom: 0 }}>
+              <Loader2 size={18} className="spin" />
+              <div>
+                <strong>
+                  Matching {matchingProgress.matched} / {matchingProgress.total} files…
+                </strong>{' '}
+                Processing in chunks so the browser stays responsive.
+              </div>
+            </div>
+          )}
+
           {rows.length === 0 ? (
             <div
               className={`bulk-upload-dropzone ${dragActive ? 'drag-active' : ''}`}
@@ -358,15 +713,15 @@ export default function BulkUploadImagesModal({
               </div>
               <h3 style={{ marginBottom: 6 }}>Select or drop multiple generated images</h3>
               <p className="bulk-upload-hint">
-                Supports <code>.png</code>, <code>.jpg</code>, and <code>.webp</code>. Filenames
-                such as <code>character_john_doe.png</code> auto-match by{' '}
-                <code>{'{type}_{name}'}</code>, then fall back to <code>{'{name}'}</code> or entity{' '}
-                <code>id</code>. Existing and locked images are protected from accidental overwrite.
+                Supports <code>.png</code>, <code>.jpg</code>, and <code>.webp</code> (scales cleanly
+                to 1,600+ images in batches of {UPLOAD_BATCH_SIZE}). Already uploaded and locked
+                images are automatically skipped so retries resume where they left off.
               </p>
               <button
                 type="button"
                 id="bulk-upload-select-files-btn"
                 className="btn btn-primary"
+                disabled={isMatching}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Upload size={16} />
@@ -378,9 +733,7 @@ export default function BulkUploadImagesModal({
               <div className="bulk-upload-toolbar">
                 <div className="bulk-upload-summary-pills">
                   <span className="badge badge-neutral">{rows.length} selected</span>
-                  <span className="badge badge-new">
-                    {pendingUploadRows.length} ready to upload
-                  </span>
+                  <span className="badge badge-new">{pendingUploadCount} ready to upload</span>
                   {autoMatchedCount > 0 && (
                     <span className="badge badge-reused">{autoMatchedCount} auto-matched</span>
                   )}
@@ -388,7 +741,9 @@ export default function BulkUploadImagesModal({
                     <span className="badge badge-locked">{lockedSkippedCount} locked (skipped)</span>
                   )}
                   {existingSkippedCount > 0 && (
-                    <span className="badge badge-custom">{existingSkippedCount} already have image</span>
+                    <span className="badge badge-custom">
+                      {existingSkippedCount} already have image
+                    </span>
                   )}
                   {unmatchedCount > 0 && (
                     <span className="badge badge-custom">{unmatchedCount} unmatched</span>
@@ -405,7 +760,7 @@ export default function BulkUploadImagesModal({
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
-                    disabled={isUploading}
+                    disabled={isUploading || isMatching}
                     onClick={() => fileInputRef.current?.click()}
                   >
                     <ImagePlus size={14} />
@@ -414,7 +769,7 @@ export default function BulkUploadImagesModal({
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
-                    disabled={isUploading}
+                    disabled={isUploading || isMatching}
                     onClick={handleClearAll}
                   >
                     <Trash2 size={14} />
@@ -423,25 +778,81 @@ export default function BulkUploadImagesModal({
                 </div>
               </div>
 
+              <div className="bulk-upload-filter-tabs" role="tablist" aria-label="Filter image queue">
+                {[
+                  { id: 'all', label: `All (${rows.length})` },
+                  { id: 'ready', label: `Ready (${pendingUploadCount})` },
+                  { id: 'unmatched', label: `Unmatched (${unmatchedCount})` },
+                  {
+                    id: 'skipped',
+                    label: `Skipped (${lockedSkippedCount + existingSkippedCount})`,
+                  },
+                  { id: 'uploaded', label: `Uploaded (${uploadedCount})` },
+                  ...(errorCount > 0 ? [{ id: 'failed', label: `Failed (${errorCount})` }] : []),
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeFilter === tab.id}
+                    className={`ingest-tab ${activeFilter === tab.id ? 'active' : ''}`}
+                    onClick={() => {
+                      setActiveFilter(tab.id);
+                      setCurrentPage(1);
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
               {duplicateEntityIds.size > 0 && (
                 <div className="banner banner-warning" style={{ marginBottom: 0 }}>
                   <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
                   <div>
-                    Multiple checked files are currently assigned to the same entity. Files upload
-                    in order, so the last file for that entity will overwrite earlier ones (or
-                    uncheck extras to skip).
+                    Multiple checked files target the same entity. Files upload in order, so the
+                    last file will overwrite earlier ones (or uncheck extras to skip).
                   </div>
                 </div>
               )}
 
               {isUploading && (
-                <div className="banner banner-info" style={{ marginBottom: 0, flexDirection: 'column', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%' }}>
+                <div
+                  className="banner banner-info"
+                  style={{ marginBottom: 0, flexDirection: 'column', gap: 8 }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      width: '100%',
+                      flexWrap: 'wrap',
+                    }}
+                  >
                     <Loader2 size={18} className="spin" />
                     <strong>
-                      Uploading {Math.min(progress.completed + 1, progress.total)} / {progress.total}...
+                      {isCancelling
+                        ? `Cancelling… (${progress.succeeded} / ${progress.total} updated)`
+                        : `${progress.succeeded} / ${progress.total} updated`}
                     </strong>
-                    <span style={{ marginLeft: 'auto', fontSize: '0.82rem' }}>{progressPct}%</span>
+                    <span style={{ fontSize: '0.82rem', color: 'var(--ink-secondary)' }}>
+                      Batch {progress.batchIndex} of {progress.totalBatches} ({UPLOAD_BATCH_SIZE}/batch
+                      &middot; saved to Supabase after each batch)
+                    </span>
+                    <span style={{ marginLeft: 'auto', fontSize: '0.82rem', fontWeight: 700 }}>
+                      {progressPct}%
+                    </span>
+                    <button
+                      type="button"
+                      id="bulk-upload-cancel-btn"
+                      className="btn btn-danger btn-sm"
+                      disabled={isCancelling}
+                      onClick={handleCancelUpload}
+                    >
+                      <StopCircle size={14} />
+                      {isCancelling ? 'Cancelling…' : 'Cancel'}
+                    </button>
                   </div>
                   <div className="progress-track" style={{ width: '100%' }}>
                     <div className="progress-fill" style={{ width: `${progressPct}%` }} />
@@ -451,202 +862,227 @@ export default function BulkUploadImagesModal({
 
               {!isUploading && batchSummary && (
                 <div
-                  className={`banner ${batchSummary.failedCount > 0 ? 'banner-warning' : 'banner-info'}`}
+                  className={`banner ${
+                    batchSummary.failedCount > 0 || batchSummary.cancelled
+                      ? 'banner-warning'
+                      : 'banner-info'
+                  }`}
                   style={{ marginBottom: 0 }}
                 >
-                  {batchSummary.failedCount > 0 ? (
+                  {batchSummary.failedCount > 0 || batchSummary.cancelled ? (
                     <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
                   ) : (
                     <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 2 }} />
                   )}
                   <div>
-                    <strong>Batch complete:</strong> {batchSummary.uploadedCount} image
-                    {batchSummary.uploadedCount === 1 ? '' : 's'} compressed to WebP and saved
+                    <strong>
+                      {batchSummary.cancelled ? 'Upload cancelled (progress saved):' : 'Batch complete:'}
+                    </strong>{' '}
+                    {batchSummary.uploadedCount} image
+                    {batchSummary.uploadedCount === 1 ? '' : 's'} compressed to WebP and saved to
+                    Supabase
                     {batchSummary.skippedCount > 0 ? `, ${batchSummary.skippedCount} skipped` : ''}
                     {batchSummary.failedCount > 0 ? `, ${batchSummary.failedCount} failed` : ''}.
+                    {pendingUploadCount > 0 && (
+                      <>
+                        {' '}
+                        Click <strong>Upload / Resume</strong> to process the remaining{' '}
+                        {pendingUploadCount} images.
+                      </>
+                    )}
                   </div>
                 </div>
               )}
 
               <div className="bulk-upload-list">
-                {rows.map((row) => {
-                  const targetEntity = row.matchedEntityId
-                    ? entityById.get(String(row.matchedEntityId))
-                    : null;
-                  const protection = getEntitySlotProtection(targetEntity);
-                  const isLockedTarget = protection.isLocked;
-                  const hasExistingImage = protection.hasExistingImage;
-                  const isUnmatched = !targetEntity;
-                  const canCheck =
-                    !isUploading &&
-                    row.status !== 'uploaded' &&
-                    row.supported &&
-                    Boolean(targetEntity) &&
-                    !isLockedTarget;
-                  const effectiveChecked = Boolean(row.included && Boolean(targetEntity) && !isLockedTarget && row.supported);
+                {visibleRows.length === 0 ? (
+                  <div style={{ padding: '20px 12px', textAlign: 'center', color: 'var(--ink-muted)' }}>
+                    No files match this filter.
+                  </div>
+                ) : (
+                  visibleRows.map((row) => {
+                    const targetEntity = row.matchedEntityId
+                      ? entityById.get(String(row.matchedEntityId))
+                      : null;
+                    const protection = getEntitySlotProtection(targetEntity);
+                    const isLockedTarget = protection.isLocked;
+                    const hasExistingImage = protection.hasExistingImage;
+                    const isUnmatched = !targetEntity;
+                    const canCheck =
+                      !isUploading &&
+                      row.status !== 'uploaded' &&
+                      row.supported &&
+                      Boolean(targetEntity) &&
+                      !isLockedTarget;
+                    const effectiveChecked = Boolean(
+                      row.included && Boolean(targetEntity) && !isLockedTarget && row.supported
+                    );
 
-                  return (
-                    <div
-                      key={row.key}
-                      className={`bulk-upload-row ${
-                        row.status === 'uploaded'
-                          ? 'is-uploaded'
-                          : row.status === 'error' || !row.supported
-                            ? 'is-error'
-                            : isLockedTarget
-                              ? 'is-locked-skip'
-                              : isUnmatched
-                                ? 'is-unmatched'
-                                : hasExistingImage && !effectiveChecked
-                                  ? 'is-existing-skip'
-                                  : ''
-                      }`}
-                    >
-                      <label
-                        className="bulk-upload-check-wrap"
-                        title={
-                          isLockedTarget
-                            ? 'Skipped (Locked) — unlock the entity image first to replace it'
-                            : hasExistingImage && !effectiveChecked
-                              ? 'Already has image — check to overwrite'
-                              : isUnmatched
-                                ? 'Select a target entity first'
-                                : 'Include in bulk upload'
-                        }
+                    return (
+                      <div
+                        key={row.key}
+                        className={`bulk-upload-row ${
+                          row.status === 'uploaded'
+                            ? 'is-uploaded'
+                            : row.status === 'error' || !row.supported
+                              ? 'is-error'
+                              : isLockedTarget
+                                ? 'is-locked-skip'
+                                : isUnmatched
+                                  ? 'is-unmatched'
+                                  : hasExistingImage && !effectiveChecked
+                                    ? 'is-existing-skip'
+                                    : ''
+                        }`}
                       >
-                        <input
-                          type="checkbox"
-                          className="bulk-upload-checkbox"
-                          checked={effectiveChecked}
-                          disabled={!canCheck}
-                          onChange={() => handleToggleIncluded(row.key)}
-                          aria-label={`Include ${row.filename} in bulk upload`}
-                        />
-                      </label>
-
-                      <div className="bulk-upload-thumb">
-                        {row.previewUrl ? (
-                          <img src={row.previewUrl} alt={row.filename} />
-                        ) : (
-                          <ImagePlus size={20} />
-                        )}
-                      </div>
-
-                      <div className="bulk-upload-info">
-                        <div className="bulk-upload-filename-row">
-                          <span className="bulk-upload-filename" title={row.filename}>
-                            {row.filename}
-                          </span>
-                          <span className="bulk-upload-filesize">
-                            {formatBytes(row.file?.size)}
-                          </span>
-                        </div>
-
-                        <div className="bulk-upload-status-line">
-                          {row.status === 'uploaded' ? (
-                            <span className="badge badge-new">
-                              <CheckCircle2 size={12} />
-                              Uploaded to {formatEntityDisplayLabel(targetEntity)}
-                            </span>
-                          ) : row.status === 'uploading' ? (
-                            <span className="badge badge-main-plot">
-                              <Loader2 size={12} className="spin" />
-                              Uploading &amp; compressing…
-                            </span>
-                          ) : row.status === 'error' ? (
-                            <span className="badge badge-locked">
-                              <AlertTriangle size={12} />
-                              {row.errorMessage || 'Upload failed'}
-                            </span>
-                          ) : !row.supported ? (
-                            <span className="badge badge-locked">
-                              <AlertTriangle size={12} />
-                              Unsupported file type (PNG, JPG, WebP only)
-                            </span>
-                          ) : isLockedTarget ? (
-                            <>
-                              <span
-                                className="badge badge-locked"
-                                title="Locked slots cannot be overwritten during bulk upload"
-                              >
-                                <Lock size={11} />
-                                Skipped (Locked)
-                              </span>
-                              <span className="badge badge-reused">
-                                {formatEntityDisplayLabel(targetEntity)}
-                              </span>
-                            </>
-                          ) : hasExistingImage && !effectiveChecked ? (
-                            <>
-                              <span className="badge badge-custom">
-                                Already has image — skip
-                              </span>
-                              <span className="badge badge-reused">
-                                {getMatchMethodText(row, targetEntity)}
-                              </span>
-                            </>
-                          ) : hasExistingImage && effectiveChecked ? (
-                            <>
-                              <span className="badge badge-custom">
-                                Will overwrite existing image
-                              </span>
-                              <span className="badge badge-reused">
-                                {getMatchMethodText(row, targetEntity)}
-                              </span>
-                            </>
-                          ) : (
-                            <span
-                              className={`badge ${
-                                isUnmatched ? 'badge-custom' : 'badge-reused'
-                              }`}
-                            >
-                              {getMatchMethodText(row, targetEntity)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="bulk-upload-assign">
-                        <label className="sr-only" htmlFor={`assign-${row.key}`}>
-                          Target entity for {row.filename}
-                        </label>
-                        <select
-                          id={`assign-${row.key}`}
-                          className={`bulk-upload-select ${isUnmatched ? 'needs-attention' : ''}`}
-                          value={row.matchedEntityId}
-                          disabled={
-                            isUploading || row.status === 'uploaded' || !row.supported
+                        <label
+                          className="bulk-upload-check-wrap"
+                          title={
+                            isLockedTarget
+                              ? 'Skipped (Locked) — unlock the entity image first to replace it'
+                              : hasExistingImage && !effectiveChecked
+                                ? 'Already has image — check to overwrite'
+                                : isUnmatched
+                                  ? 'Select a target entity first'
+                                  : 'Include in bulk upload'
                           }
-                          onChange={(e) => handleAssignEntity(row.key, e.target.value)}
                         >
-                          <option value="">-- Skip this file --</option>
-                          {sortedEntities.map((ent) => (
-                            <option key={ent.id} value={String(ent.id)}>
-                              {formatEntityDisplayLabel(ent)}
-                              {ent.metadata_json?.imageLocked
-                                ? ' (Locked)'
-                                : ent.image_url
-                                  ? ' (Has image)'
-                                  : ''}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                          <input
+                            type="checkbox"
+                            className="bulk-upload-checkbox"
+                            checked={effectiveChecked}
+                            disabled={!canCheck}
+                            onChange={() => handleToggleIncluded(row.key)}
+                            aria-label={`Include ${row.filename} in bulk upload`}
+                          />
+                        </label>
 
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        disabled={isUploading || row.status === 'uploading'}
-                        onClick={() => handleRemoveRow(row.key)}
-                        title="Remove file from list"
-                        aria-label={`Remove ${row.filename}`}
-                      >
-                        <X size={16} />
-                      </button>
-                    </div>
-                  );
-                })}
+                        <LazyFileThumb file={row.file} filename={row.filename} />
+
+                        <div className="bulk-upload-info">
+                          <div className="bulk-upload-filename-row">
+                            <span className="bulk-upload-filename" title={row.filename}>
+                              {row.filename}
+                            </span>
+                            <span className="bulk-upload-filesize">
+                              {formatBytes(row.file?.size)}
+                            </span>
+                          </div>
+
+                          <div className="bulk-upload-status-line">
+                            {row.status === 'uploaded' ? (
+                              <span className="badge badge-new">
+                                <CheckCircle2 size={12} />
+                                Uploaded to {formatEntityDisplayLabel(targetEntity)}
+                              </span>
+                            ) : row.status === 'error' ? (
+                              <span className="badge badge-locked">
+                                <AlertTriangle size={12} />
+                                {row.errorMessage || 'Upload failed'}
+                              </span>
+                            ) : !row.supported ? (
+                              <span className="badge badge-locked">
+                                <AlertTriangle size={12} />
+                                Unsupported file type (PNG, JPG, WebP only)
+                              </span>
+                            ) : isLockedTarget ? (
+                              <>
+                                <span
+                                  className="badge badge-locked"
+                                  title="Locked slots cannot be overwritten during bulk upload"
+                                >
+                                  <Lock size={11} />
+                                  Skipped (Locked)
+                                </span>
+                                <span className="badge badge-reused">
+                                  {formatEntityDisplayLabel(targetEntity)}
+                                </span>
+                              </>
+                            ) : hasExistingImage && !effectiveChecked ? (
+                              <>
+                                <span className="badge badge-custom">Already has image — skip</span>
+                                <span className="badge badge-reused">
+                                  {getMatchMethodText(row, targetEntity)}
+                                </span>
+                              </>
+                            ) : hasExistingImage && effectiveChecked ? (
+                              <>
+                                <span className="badge badge-custom">
+                                  Will overwrite existing image
+                                </span>
+                                <span className="badge badge-reused">
+                                  {getMatchMethodText(row, targetEntity)}
+                                </span>
+                              </>
+                            ) : (
+                              <span
+                                className={`badge ${
+                                  isUnmatched ? 'badge-custom' : 'badge-reused'
+                                }`}
+                              >
+                                {getMatchMethodText(row, targetEntity)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <SearchableEntityPicker
+                          rowKey={row.key}
+                          filename={row.filename}
+                          value={row.matchedEntityId}
+                          targetEntity={targetEntity}
+                          sortedEntities={sortedEntities}
+                          disabled={isUploading || row.status === 'uploaded' || !row.supported}
+                          needsAttention={isUnmatched}
+                          isOpen={openPickerKey === row.key}
+                          onToggleOpen={setOpenPickerKey}
+                          onSelect={handleAssignEntity}
+                        />
+
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={isUploading}
+                          onClick={() => handleRemoveRow(row.key)}
+                          title="Remove file from list"
+                          aria-label={`Remove ${row.filename}`}
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
               </div>
+
+              {totalPages > 1 && (
+                <div className="bulk-upload-pagination">
+                  <span style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+                    Showing {pageStart + 1}–{Math.min(pageStart + ROWS_PER_PAGE, filteredRows.length)}{' '}
+                    of {filteredRows.length} (Page {safePage} of {totalPages})
+                  </span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    >
+                      <ChevronLeft size={14} />
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    >
+                      Next
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -656,43 +1092,52 @@ export default function BulkUploadImagesModal({
             {rows.length === 0
               ? `Matching against ${entities.length} entities in "${book.title}".`
               : isUploading
-                ? `Uploading ${Math.min(progress.completed + 1, progress.total)} / ${progress.total}... (sequentially compressed to WebP)`
-                : pendingUploadRows.length > 0
-                  ? `${pendingUploadRows.length} image${pendingUploadRows.length === 1 ? '' : 's'} will upload sequentially.`
+                ? `${progress.succeeded} / ${progress.total} updated (batch ${progress.batchIndex}/${progress.totalBatches})`
+                : pendingUploadCount > 0
+                  ? `${pendingUploadCount} image${pendingUploadCount === 1 ? '' : 's'} queued in batches of ${UPLOAD_BATCH_SIZE} (WebP).`
                   : uploadedCount > 0
-                    ? `${uploadedCount} image${uploadedCount === 1 ? '' : 's'} uploaded.`
+                    ? `${uploadedCount} image${uploadedCount === 1 ? '' : 's'} saved to Supabase.`
                     : 'Assign unmatched files or select more images to upload.'}
           </div>
 
           <div style={{ display: 'flex', gap: 10 }}>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={isUploading}
-              onClick={onClose}
-            >
-              {uploadedCount > 0 && pendingUploadRows.length === 0 ? 'Done' : 'Cancel'}
-            </button>
+            {isUploading ? (
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={isCancelling}
+                onClick={handleCancelUpload}
+              >
+                <StopCircle size={16} />
+                {isCancelling ? 'Cancelling…' : 'Cancel Upload'}
+              </button>
+            ) : (
+              <button type="button" className="btn btn-secondary" onClick={onClose}>
+                {uploadedCount > 0 && pendingUploadCount === 0 ? 'Done' : 'Close'}
+              </button>
+            )}
 
             <button
               type="button"
               id="bulk-upload-confirm-btn"
               className="btn btn-primary"
-              disabled={isUploading || pendingUploadRows.length === 0}
+              disabled={isUploading || isMatching || pendingUploadCount === 0}
               onClick={handleStartUpload}
             >
               {isUploading ? (
                 <>
                   <Loader2 size={16} className="spin" />
                   <span>
-                    Uploading {Math.min(progress.completed + 1, progress.total)} / {progress.total}...
+                    {progress.succeeded} / {progress.total} updated
                   </span>
                 </>
               ) : (
                 <>
                   <Upload size={16} />
                   <span>
-                    Upload Matched Images ({pendingUploadRows.length})
+                    {uploadedCount > 0 || batchSummary?.cancelled
+                      ? `Resume Upload (${pendingUploadCount})`
+                      : `Upload Matched Images (${pendingUploadCount})`}
                   </span>
                 </>
               )}

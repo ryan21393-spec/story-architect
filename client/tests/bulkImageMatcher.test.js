@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  chunkArray,
   entityHasImage,
   extractChapterNumberFromFilename,
   formatEntityDisplayLabel,
@@ -9,7 +10,10 @@ import {
   isSupportedImageUploadFile,
   matchFilenameToEntity,
   matchFilesToEntities,
+  matchFilesToEntitiesAsync,
   normalizeMatchSlug,
+  runImageBatchQueue,
+  shouldSkipBatchRow,
   stripFileExtension,
 } from '../src/utils/bulkImageMatcher.js';
 
@@ -270,4 +274,127 @@ test('matchFilesToEntities protects locked and already-assigned entities from ac
   // Unmatched: unchecked
   assert.equal(rows[4].matchedEntityId, '');
   assert.equal(rows[4].included, false);
+});
+
+test('matchFilesToEntitiesAsync handles 1,600 files x 1,600 entities cleanly in non-blocking chunks', async () => {
+  const largeEntities = Array.from({ length: 1600 }, (_, i) => ({
+    id: `ent-${i}`,
+    entity_type: i % 4 === 0 ? 'character' : i % 4 === 1 ? 'location' : i % 4 === 2 ? 'item' : 'setting',
+    name: i % 4 === 3 ? `Chapter ${i} Setting` : `Entity ${i}`,
+    first_chapter_number: (i % 120) + 1,
+    image_url: null,
+    metadata_json: {},
+  }));
+
+  const largeFiles = Array.from({ length: 1600 }, (_, i) => ({
+    name:
+      i % 4 === 3
+        ? `setting_chapter_${i}_setting.png`
+        : `${i % 4 === 0 ? 'character' : i % 4 === 1 ? 'location' : 'item'}_entity_${i}.png`,
+    size: 1024,
+    type: 'image/png',
+    lastModified: i,
+  }));
+
+  const progressEvents = [];
+  const rows = await matchFilesToEntitiesAsync(largeFiles, largeEntities, {
+    chunkSize: 400,
+    onProgress: (ev) => progressEvents.push(ev),
+  });
+
+  assert.equal(rows.length, 1600);
+  assert.equal(progressEvents.length, 4);
+  assert.equal(progressEvents[3].matched, 1600);
+  assert.equal(progressEvents[3].total, 1600);
+  assert.ok(rows.every((r, i) => r.matchedEntityId === `ent-${i}` && r.included === true));
+});
+
+test('runImageBatchQueue saves per-batch progress immediately, supports Cancel, and skips already-uploaded items on resume', async () => {
+  const chunks = chunkArray([1, 2, 3, 4, 5], 2);
+  assert.deepEqual(chunks, [[1, 2], [3, 4], [5]]);
+
+  const dbEntities = new Map(
+    Array.from({ length: 35 }, (_, i) => [
+      `ent-${i}`,
+      { id: `ent-${i}`, entity_type: 'character', name: `Char ${i}`, image_url: null, metadata_json: {} },
+    ])
+  );
+
+  const queueRows = Array.from({ length: 35 }, (_, i) => ({
+    key: `row-${i}`,
+    matchedEntityId: `ent-${i}`,
+    supported: true,
+    included: true,
+    forceOverwrite: false,
+    status: 'pending',
+  }));
+
+  const abortController = new AbortController();
+  const savedBatchSizes = [];
+  const uploadedIds = [];
+
+  // Run with batchSize=15 and cancel right after batch 2 (items 0..29 saved, 30..34 cancelled)
+  const firstRun = await runImageBatchQueue({
+    items: queueRows,
+    batchSize: 15,
+    yieldMs: 1,
+    signal: abortController.signal,
+    shouldSkip: (row) => shouldSkipBatchRow(row, dbEntities.get(row.matchedEntityId)),
+    processItem: async (row) => {
+      const updated = {
+        ...dbEntities.get(row.matchedEntityId),
+        image_url: `https://cdn.example.com/${row.matchedEntityId}.webp`,
+      };
+      dbEntities.set(row.matchedEntityId, updated);
+      uploadedIds.push(row.matchedEntityId);
+      return updated;
+    },
+    onBatchComplete: ({ results, batchIndex }) => {
+      savedBatchSizes.push(results.filter((r) => r.status === 'uploaded').length);
+      for (const r of results) {
+        if (r.status === 'uploaded') r.item.status = 'uploaded';
+      }
+      if (batchIndex === 2) {
+        abortController.abort();
+      }
+    },
+  });
+
+  assert.equal(firstRun.cancelled, true);
+  assert.equal(firstRun.succeeded, 30);
+  assert.deepEqual(savedBatchSizes, [15, 15]);
+  assert.equal(uploadedIds.length, 30);
+
+  // Resume using a fresh queue with the same files against updated dbEntities:
+  // the 30 already-saved entities are skipped and only ent-30..ent-34 upload!
+  const resumedUploaded = [];
+  const resumeRows = Array.from({ length: 35 }, (_, i) => ({
+    key: `resume-${i}`,
+    matchedEntityId: `ent-${i}`,
+    supported: true,
+    included: true,
+    forceOverwrite: false,
+    status: 'pending',
+  }));
+
+  const secondRun = await runImageBatchQueue({
+    items: resumeRows,
+    batchSize: 15,
+    yieldMs: 1,
+    shouldSkip: (row) => shouldSkipBatchRow(row, dbEntities.get(row.matchedEntityId)),
+    processItem: async (row) => {
+      const updated = {
+        ...dbEntities.get(row.matchedEntityId),
+        image_url: `https://cdn.example.com/${row.matchedEntityId}.webp`,
+      };
+      dbEntities.set(row.matchedEntityId, updated);
+      resumedUploaded.push(row.matchedEntityId);
+      return updated;
+    },
+  });
+
+  assert.equal(secondRun.cancelled, false);
+  assert.equal(secondRun.skipped, 30);
+  assert.equal(secondRun.succeeded, 5);
+  assert.deepEqual(resumedUploaded, ['ent-30', 'ent-31', 'ent-32', 'ent-33', 'ent-34']);
 });

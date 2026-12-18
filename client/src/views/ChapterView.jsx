@@ -14,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   Sparkles,
+  StopCircle,
   Trophy,
   Users,
   Wand2,
@@ -70,6 +71,7 @@ export function ChapterView({
   onToggleImageLock,
   onPromptCopied,
   onGenerateAllForChapter,
+  onCancelBatchImageGeneration,
   batchImageProgress,
 }) {
   const [showRawText, setShowRawText] = useState(false);
@@ -387,31 +389,45 @@ export function ChapterView({
           )}
 
           {analysis && chapterVisualEntities.length > 0 && aiGenUnlocked && (
-            <button
-              type="button"
-              id="generate-all-chapter-images-btn"
-              className="btn btn-primary btn-sm"
-              disabled={Boolean(batchImageProgress) || unlockedChapterEntities.length === 0}
-              onClick={() => onGenerateAllForChapter(chapterVisualEntities)}
-              title={
-                unlockedChapterEntities.length === 0
-                  ? 'All images in this chapter are locked'
-                  : 'Generates WebP artwork for unlocked cards in this chapter (locked images are preserved)'
-              }
-            >
-              {batchImageProgress ? (
-                <Loader2 size={14} className="spin" />
-              ) : (
-                <Wand2 size={14} />
+            <>
+              <button
+                type="button"
+                id="generate-all-chapter-images-btn"
+                className="btn btn-primary btn-sm"
+                disabled={Boolean(batchImageProgress) || unlockedChapterEntities.length === 0}
+                onClick={() => onGenerateAllForChapter(chapterVisualEntities)}
+                title={
+                  unlockedChapterEntities.length === 0
+                    ? 'All images in this chapter are locked'
+                    : 'Generates WebP artwork for unlocked cards in this chapter (locked images are preserved)'
+                }
+              >
+                {batchImageProgress ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <Wand2 size={14} />
+                )}
+                {batchImageProgress
+                  ? `${batchImageProgress.completed} / ${batchImageProgress.total} updated…`
+                  : unlockedChapterEntities.length === 0
+                    ? 'All Images Locked'
+                    : missingChapterImages.length > 0
+                      ? `Generate All Images (${missingChapterImages.length})`
+                      : 'Regenerate All Images'}
+              </button>
+              {batchImageProgress && onCancelBatchImageGeneration && (
+                <button
+                  type="button"
+                  id="cancel-batch-image-gen-btn"
+                  className="btn btn-danger btn-sm"
+                  disabled={Boolean(batchImageProgress.cancelling)}
+                  onClick={onCancelBatchImageGeneration}
+                >
+                  <StopCircle size={14} />
+                  {batchImageProgress.cancelling ? 'Cancelling…' : 'Cancel'}
+                </button>
               )}
-              {batchImageProgress
-                ? `Generating ${batchImageProgress.completed}/${batchImageProgress.total}…`
-                : unlockedChapterEntities.length === 0
-                  ? 'All Images Locked'
-                  : missingChapterImages.length > 0
-                    ? `Generate All Images (${missingChapterImages.length})`
-                    : 'Regenerate All Images'}
-            </button>
+            </>
           )}
           {book?.mode !== 'workshop' && onOpenForkModal && chapter && (
             <button
