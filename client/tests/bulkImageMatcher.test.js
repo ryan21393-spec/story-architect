@@ -13,6 +13,7 @@ import {
   matchFilesToEntitiesAsync,
   normalizeMatchSlug,
   runImageBatchQueue,
+  runImageConcurrencyQueue,
   shouldSkipBatchRow,
   stripFileExtension,
 } from '../src/utils/bulkImageMatcher.js';
@@ -398,3 +399,101 @@ test('runImageBatchQueue saves per-batch progress immediately, supports Cancel, 
   assert.equal(secondRun.succeeded, 5);
   assert.deepEqual(resumedUploaded, ['ent-30', 'ent-31', 'ent-32', 'ent-33', 'ent-34']);
 });
+
+test('runImageConcurrencyQueue enforces max concurrency 5, retries failed item once without aborting, and supports pause/resume', async () => {
+  const rows = Array.from({ length: 16 }, (_, i) => ({
+    key: `row-${i}`,
+    matchedEntityId: `ent-${i}`,
+    supported: true,
+    included: true,
+    forceOverwrite: false,
+    status: i === 0 ? 'uploaded' : 'pending', // row-0 should be skipped as already_uploaded
+  }));
+
+  const dbEntities = new Map(
+    rows.map((r) => [
+      r.matchedEntityId,
+      { id: r.matchedEntityId, entity_type: 'character', name: `Hero ${r.matchedEntityId}`, image_url: null, metadata_json: {} },
+    ])
+  );
+
+  let inFlight = 0;
+  let maxObservedConcurrency = 0;
+  const attemptsByKey = new Map();
+  let paused = false;
+  const resumeWaiters = [];
+  let sawPauseResume = false;
+  const flushedChunks = [];
+
+  const summary = await runImageConcurrencyQueue({
+    items: rows,
+    concurrency: 5,
+    commitChunkSize: 4,
+    yieldMs: 0,
+    maxRetries: 1,
+    retryDelayMs: 5,
+    isPaused: () => paused,
+    waitUntilResumed: () => {
+      if (!paused) return Promise.resolve();
+      return new Promise((resolve) => {
+        resumeWaiters.push(resolve);
+      });
+    },
+    shouldSkip: (row) => shouldSkipBatchRow(row, dbEntities.get(row.matchedEntityId)),
+    processItem: async (row) => {
+      inFlight += 1;
+      maxObservedConcurrency = Math.max(maxObservedConcurrency, inFlight);
+      const count = (attemptsByKey.get(row.key) || 0) + 1;
+      attemptsByKey.set(row.key, count);
+
+      await new Promise((r) => setTimeout(r, 8));
+
+      try {
+        // row-2 fails once, then succeeds on automatic retry
+        if (row.key === 'row-2' && count === 1) {
+          throw new Error('Transient network error');
+        }
+        // row-3 fails twice -> logged as failed after 1 retry, queue keeps running
+        if (row.key === 'row-3') {
+          throw new Error('Persistent server error');
+        }
+
+        const updated = {
+          ...dbEntities.get(row.matchedEntityId),
+          image_url: `https://cdn.example.com/${row.matchedEntityId}.webp`,
+        };
+        dbEntities.set(row.matchedEntityId, updated);
+        return updated;
+      } finally {
+        inFlight -= 1;
+      }
+    },
+    onProgress: (prog) => {
+      if (!sawPauseResume && prog.succeeded >= 5) {
+        sawPauseResume = true;
+        paused = true;
+        setTimeout(() => {
+          paused = false;
+          while (resumeWaiters.length > 0) {
+            resumeWaiters.shift()();
+          }
+        }, 25);
+      }
+    },
+    onBatchComplete: ({ results }) => {
+      flushedChunks.push(results.length);
+    },
+  });
+
+  assert.equal(summary.cancelled, false);
+  assert.equal(summary.skipped, 1); // row-0
+  assert.equal(summary.failed, 1); // row-3 failed after retry
+  assert.equal(summary.succeeded, 14); // rows 1,2,4..15
+  assert.equal(summary.retries, 2); // row-2 retried once + row-3 retried once
+  assert.equal(attemptsByKey.get('row-2'), 2);
+  assert.equal(attemptsByKey.get('row-3'), 2);
+  assert.ok(maxObservedConcurrency > 1 && maxObservedConcurrency <= 5, `maxObservedConcurrency=${maxObservedConcurrency}`);
+  assert.equal(sawPauseResume, true);
+  assert.equal(flushedChunks.reduce((a, b) => a + b, 0), 16);
+});
+

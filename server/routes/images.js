@@ -12,6 +12,7 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: MAX_UPLOAD_BYTES,
+    files: 1,
   },
   fileFilter(_req, file, cb) {
     if (isSupportedImageMime(file.mimetype)) {
@@ -62,6 +63,8 @@ export function createImagesRouter({ supabaseService, geminiService, config = {}
 
   // POST /api/generate-image — Gemini image generation -> sharp WebP -> Supabase Storage
   router.post('/generate-image', async (req, res, next) => {
+    let rawImageBuffer = null;
+    let webpBuffer = null;
     try {
       const expectedPassword = getConfiguredImageGenPassword(config);
       const providedPassword = req.get('x-image-gen-password') ?? req.body?.password ?? '';
@@ -102,19 +105,24 @@ export function createImagesRouter({ supabaseService, geminiService, config = {}
         return res.status(400).json({ error: 'A visual prompt is required to generate artwork.' });
       }
 
-      const rawImageBuffer = await geminiService.generateImage({
+      rawImageBuffer = await geminiService.generateImage({
         prompt: promptToUse,
         entityType: entity.entity_type,
         title: entity.name,
       });
 
-      const { buffer: webpBuffer, info } = await compressToWebp(rawImageBuffer);
+      const compressed = await compressToWebp(rawImageBuffer);
+      rawImageBuffer = null; // Release raw buffer before Storage upload
+      webpBuffer = compressed.buffer;
+      const webpBytes = webpBuffer.length;
+      const info = compressed.info;
 
       const { publicUrl } = await supabaseService.uploadWebpAsset({
         bookId: entity.book_id,
         assetKey: `${entity.entity_type}-${entity.id}`,
         webpBuffer,
       });
+      webpBuffer = null; // Release WebP buffer immediately after Storage upload
 
       const { data: updatedEntity, error: updateErr } = await db
         .from('entities')
@@ -140,16 +148,20 @@ export function createImagesRouter({ supabaseService, geminiService, config = {}
           format: 'webp',
           width: info.width,
           height: info.height,
-          bytes: webpBuffer.length,
+          bytes: webpBytes,
         },
       });
     } catch (err) {
       next(err);
+    } finally {
+      rawImageBuffer = null;
+      webpBuffer = null;
     }
   });
 
   // POST /api/upload-image — Custom PNG/JPG/WebP upload -> sharp WebP -> Supabase Storage
   router.post('/upload-image', upload.single('image'), async (req, res, next) => {
+    let webpBuffer = null;
     try {
       const db = supabaseService.requireClient();
       const entityId = req.body?.entityId;
@@ -181,13 +193,22 @@ export function createImagesRouter({ supabaseService, geminiService, config = {}
         });
       }
 
-      const { buffer: webpBuffer, info } = await compressToWebp(req.file.buffer);
+      const compressed = await compressToWebp(req.file.buffer);
+      // Release incoming upload buffer immediately after WebP transcoding
+      req.file.buffer = null;
+      req.file = null;
+
+      webpBuffer = compressed.buffer;
+      const webpBytes = webpBuffer.length;
+      const info = compressed.info;
 
       const { publicUrl } = await supabaseService.uploadWebpAsset({
         bookId: entity.book_id,
         assetKey: `${entity.entity_type}-${entity.id}`,
         webpBuffer,
       });
+      // Release WebP buffer immediately after uploading to story-assets
+      webpBuffer = null;
 
       const { data: updatedEntity, error: updateErr } = await db
         .from('entities')
@@ -212,12 +233,18 @@ export function createImagesRouter({ supabaseService, geminiService, config = {}
           format: 'webp',
           width: info.width,
           height: info.height,
-          bytes: webpBuffer.length,
+          bytes: webpBytes,
           isCustom: true,
         },
       });
     } catch (err) {
       next(err);
+    } finally {
+      if (req.file) {
+        req.file.buffer = null;
+        req.file = null;
+      }
+      webpBuffer = null;
     }
   });
 

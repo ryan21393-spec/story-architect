@@ -589,3 +589,210 @@ export async function runImageBatchQueue({
     cancelled,
   };
 }
+
+function abortableDelay(delayMs, signal) {
+  const ms = Math.max(0, Number(delayMs) || 0);
+  if (ms === 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timerId);
+      resolve();
+    };
+    const timerId = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Processes items using a client-side concurrency queue (default max 5 concurrent uploads).
+ * Automatically retries a failed item once before recording failure and moving on,
+ * supports live pause/resume and cancellation, and flushes completed items in chunks.
+ */
+export async function runImageConcurrencyQueue({
+  items = [],
+  concurrency = 5,
+  commitChunkSize = 10,
+  yieldMs = 20,
+  maxRetries = 1,
+  retryDelayMs = 250,
+  shouldSkip,
+  processItem,
+  onBatchComplete,
+  onProgress,
+  isPaused,
+  waitUntilResumed,
+  shouldCancel,
+  signal,
+} = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const total = list.length;
+  const safeConcurrency = Math.max(1, Math.min(20, Math.floor(Number(concurrency) || 5)));
+  const safeCommitChunkSize = Math.max(1, Math.floor(Number(commitChunkSize) || 10));
+  const safeYieldMs = Math.max(0, Number(yieldMs) || 0);
+  const safeRetries = Math.max(0, Math.floor(Number(maxRetries ?? 1)));
+  const safeRetryDelayMs = Math.max(0, Number(retryDelayMs ?? 250));
+
+  let nextIndex = 0;
+  let processed = 0;
+  let succeeded = 0;
+  let failed = 0;
+  let skipped = 0;
+  let retries = 0;
+  let activeCount = 0;
+  let cancelled = false;
+
+  const pendingResults = [];
+  let flushChain = Promise.resolve();
+
+  const emitProgress = () => {
+    onProgress?.({
+      processed,
+      total,
+      succeeded,
+      failed,
+      skipped,
+      retries,
+      activeCount,
+      paused: Boolean(isPaused?.()),
+    });
+  };
+
+  const enqueueFlush = (force = false) => {
+    if (pendingResults.length === 0) return flushChain;
+    if (!force && pendingResults.length < safeCommitChunkSize) return flushChain;
+    const snapshot = pendingResults.splice(0, pendingResults.length);
+    if (snapshot.length === 0) return flushChain;
+    flushChain = flushChain.then(() =>
+      onBatchComplete?.({
+        results: snapshot,
+        processed,
+        total,
+        succeeded,
+        failed,
+        skipped,
+        retries,
+        cancelled,
+      })
+    );
+    return flushChain;
+  };
+
+  const worker = async () => {
+    while (true) {
+      if (signal?.aborted || shouldCancel?.()) {
+        cancelled = true;
+        break;
+      }
+
+      if (isPaused?.()) {
+        await enqueueFlush(true);
+        emitProgress();
+        if (waitUntilResumed) {
+          await waitUntilResumed(signal);
+        } else {
+          await abortableDelay(50, signal);
+        }
+        if (signal?.aborted || shouldCancel?.()) {
+          cancelled = true;
+          break;
+        }
+        emitProgress();
+        continue;
+      }
+
+      const currentIdx = nextIndex;
+      if (currentIdx >= list.length) {
+        break;
+      }
+      nextIndex += 1;
+
+      const item = list[currentIdx];
+      const skipCheck = shouldSkip ? shouldSkip(item) : { skip: false, reason: null };
+      if (skipCheck?.skip) {
+        skipped += 1;
+        processed += 1;
+        pendingResults.push({ item, status: 'skipped', reason: skipCheck.reason || 'skipped' });
+        await enqueueFlush(Boolean(isPaused?.() || shouldCancel?.()));
+        emitProgress();
+        continue;
+      }
+
+      activeCount += 1;
+      emitProgress();
+
+      let attempt = 0;
+      let retried = false;
+      try {
+        while (true) {
+          if (signal?.aborted) {
+            cancelled = true;
+            break;
+          }
+
+          try {
+            const result = await processItem(item, signal);
+            succeeded += 1;
+            processed += 1;
+            pendingResults.push({ item, status: 'uploaded', result, retried });
+            break;
+          } catch (err) {
+            if (err?.name === 'AbortError' || signal?.aborted) {
+              cancelled = true;
+              break;
+            }
+            if (!shouldCancel?.() && attempt < safeRetries) {
+              attempt += 1;
+              retried = true;
+              retries += 1;
+              emitProgress();
+              if (safeRetryDelayMs > 0) {
+                await abortableDelay(safeRetryDelayMs, signal);
+              }
+              continue;
+            }
+            failed += 1;
+            processed += 1;
+            pendingResults.push({ item, status: 'error', error: err, retried });
+            break;
+          }
+        }
+      } finally {
+        activeCount = Math.max(0, activeCount - 1);
+      }
+
+      await enqueueFlush(Boolean(isPaused?.() || shouldCancel?.()));
+      emitProgress();
+
+      if (cancelled || signal?.aborted || shouldCancel?.()) {
+        cancelled = true;
+        break;
+      }
+
+      if (safeYieldMs > 0 && currentIdx % safeConcurrency === safeConcurrency - 1) {
+        await abortableDelay(safeYieldMs, signal);
+      }
+    }
+  };
+
+  if (list.length > 0) {
+    const workerCount = Math.min(safeConcurrency, list.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  }
+
+  await enqueueFlush(true);
+  emitProgress();
+
+  return {
+    processed,
+    total,
+    succeeded,
+    failed,
+    skipped,
+    retries,
+    cancelled,
+  };
+}
+

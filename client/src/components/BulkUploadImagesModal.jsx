@@ -8,6 +8,8 @@ import {
   ImagePlus,
   Loader2,
   Lock,
+  Pause,
+  Play,
   Search,
   StopCircle,
   Trash2,
@@ -19,13 +21,15 @@ import {
   getEntitySlotProtection,
   isEntityLocked,
   matchFilesToEntitiesAsync,
-  runImageBatchQueue,
+  runImageConcurrencyQueue,
   shouldSkipBatchRow,
   sortEntitiesForAssignment,
 } from '../utils/bulkImageMatcher.js';
 
-const UPLOAD_BATCH_SIZE = 15;
-const UPLOAD_YIELD_MS = 25;
+const MAX_UPLOAD_CONCURRENCY = 5;
+const UPLOAD_COMMIT_CHUNK_SIZE = 10;
+const UPLOAD_YIELD_MS = 20;
+const UPLOAD_MAX_RETRIES = 1;
 const ROWS_PER_PAGE = 25;
 const PICKER_MAX_OPTIONS = 80;
 
@@ -218,6 +222,10 @@ export default function BulkUploadImagesModal({
   const fileInputRef = useRef(null);
   const uploadAbortRef = useRef(null);
   const matchAbortRef = useRef(null);
+  const isPausedRef = useRef(false);
+  const cancelRequestedRef = useRef(false);
+  const resumeWaitersRef = useRef([]);
+  const initialSkippedRef = useRef(0);
   const latestEntitiesRef = useRef(entities);
   latestEntitiesRef.current = entities;
 
@@ -226,6 +234,7 @@ export default function BulkUploadImagesModal({
   const [isMatching, setIsMatching] = useState(false);
   const [matchingProgress, setMatchingProgress] = useState({ matched: 0, total: 0 });
   const [isUploading, setIsUploading] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [progress, setProgress] = useState({
     processed: 0,
@@ -233,8 +242,9 @@ export default function BulkUploadImagesModal({
     succeeded: 0,
     failed: 0,
     skipped: 0,
-    batchIndex: 0,
-    totalBatches: 0,
+    retries: 0,
+    activeCount: 0,
+    paused: false,
   });
   const [batchSummary, setBatchSummary] = useState(null);
   const [activeFilter, setActiveFilter] = useState('all'); // all | ready | unmatched | skipped | uploaded | failed
@@ -253,15 +263,26 @@ export default function BulkUploadImagesModal({
   const latestEntityByIdRef = useRef(entityById);
   latestEntityByIdRef.current = entityById;
 
+  const wakePausedWorkers = () => {
+    const waiters = resumeWaitersRef.current.splice(0, resumeWaitersRef.current.length);
+    for (const resolve of waiters) {
+      resolve();
+    }
+  };
+
   useEffect(() => {
     if (!isOpen) {
+      isPausedRef.current = false;
+      cancelRequestedRef.current = false;
       uploadAbortRef.current?.abort();
       matchAbortRef.current?.abort();
+      wakePausedWorkers();
       setRows([]);
       setDragActive(false);
       setIsMatching(false);
       setMatchingProgress({ matched: 0, total: 0 });
       setIsUploading(false);
+      setIsPaused(false);
       setIsCancelling(false);
       setProgress({
         processed: 0,
@@ -269,8 +290,9 @@ export default function BulkUploadImagesModal({
         succeeded: 0,
         failed: 0,
         skipped: 0,
-        batchIndex: 0,
-        totalBatches: 0,
+        retries: 0,
+        activeCount: 0,
+        paused: false,
       });
       setBatchSummary(null);
       setActiveFilter('all');
@@ -281,8 +303,11 @@ export default function BulkUploadImagesModal({
 
   useEffect(() => {
     return () => {
+      isPausedRef.current = false;
+      cancelRequestedRef.current = false;
       uploadAbortRef.current?.abort();
       matchAbortRef.current?.abort();
+      wakePausedWorkers();
     };
   }, []);
 
@@ -474,8 +499,9 @@ export default function BulkUploadImagesModal({
       succeeded: 0,
       failed: 0,
       skipped: 0,
-      batchIndex: 0,
-      totalBatches: 0,
+      retries: 0,
+      activeCount: 0,
+      paused: false,
     });
   };
 
@@ -524,10 +550,40 @@ export default function BulkUploadImagesModal({
     setBatchSummary(null);
   };
 
+  const waitUntilResumed = (signal) => {
+    if (!isPausedRef.current || signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        signal?.removeEventListener?.('abort', onAbort);
+        resolve();
+      };
+      const wrappedResolve = () => {
+        signal?.removeEventListener?.('abort', onAbort);
+        resolve();
+      };
+      resumeWaitersRef.current.push(wrappedResolve);
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+    });
+  };
+
+  const handleTogglePause = () => {
+    if (!isUploading || isCancelling) return;
+    const nextPaused = !isPausedRef.current;
+    isPausedRef.current = nextPaused;
+    setIsPaused(nextPaused);
+    setProgress((prev) => ({ ...prev, paused: nextPaused }));
+    if (!nextPaused) {
+      wakePausedWorkers();
+    }
+  };
+
   const handleCancelUpload = () => {
     if (!isUploading || isCancelling) return;
+    cancelRequestedRef.current = true;
     setIsCancelling(true);
-    uploadAbortRef.current?.abort();
+    isPausedRef.current = false;
+    setIsPaused(false);
+    wakePausedWorkers();
   };
 
   const handleStartUpload = async () => {
@@ -536,9 +592,16 @@ export default function BulkUploadImagesModal({
 
     const controller = new AbortController();
     uploadAbortRef.current = controller;
+    isPausedRef.current = false;
+    cancelRequestedRef.current = false;
+    setIsPaused(false);
+
+    const readyKeys = new Set(queue.map((r) => r.key));
+    initialSkippedRef.current = rows.filter(
+      (r) => r.status !== 'uploaded' && !readyKeys.has(r.key)
+    ).length;
 
     const total = queue.length;
-    const totalBatches = Math.ceil(total / UPLOAD_BATCH_SIZE);
 
     setIsUploading(true);
     setIsCancelling(false);
@@ -549,16 +612,22 @@ export default function BulkUploadImagesModal({
       succeeded: 0,
       failed: 0,
       skipped: 0,
-      batchIndex: 1,
-      totalBatches,
+      retries: 0,
+      activeCount: 0,
+      paused: false,
     });
     setBatchSummary(null);
 
-    const summary = await runImageBatchQueue({
+    const summary = await runImageConcurrencyQueue({
       items: queue,
-      batchSize: UPLOAD_BATCH_SIZE,
+      concurrency: MAX_UPLOAD_CONCURRENCY,
+      commitChunkSize: UPLOAD_COMMIT_CHUNK_SIZE,
       yieldMs: UPLOAD_YIELD_MS,
+      maxRetries: UPLOAD_MAX_RETRIES,
       signal: controller.signal,
+      isPaused: () => isPausedRef.current,
+      waitUntilResumed,
+      shouldCancel: () => cancelRequestedRef.current,
       shouldSkip: (row) => {
         const liveEntity = latestEntityByIdRef.current.get(String(row.matchedEntityId));
         return shouldSkipBatchRow(row, liveEntity);
@@ -580,7 +649,7 @@ export default function BulkUploadImagesModal({
           } else if (r.status === 'error') {
             statusByKey.set(r.item.key, {
               status: 'error',
-              errorMessage: r.error?.message || 'Upload failed.',
+              errorMessage: r.error?.message || 'Upload failed after retry.',
             });
           } else if (r.status === 'skipped') {
             statusByKey.set(r.item.key, {
@@ -608,9 +677,12 @@ export default function BulkUploadImagesModal({
     if (uploadAbortRef.current === controller) {
       uploadAbortRef.current = null;
     }
+    isPausedRef.current = false;
+    cancelRequestedRef.current = false;
+    setIsPaused(false);
+    wakePausedWorkers();
 
-    const totalSkipped =
-      rows.length - summary.succeeded - summary.failed;
+    const totalSkipped = initialSkippedRef.current + summary.skipped;
 
     setIsUploading(false);
     setIsCancelling(false);
@@ -645,6 +717,8 @@ export default function BulkUploadImagesModal({
       ? Math.min(100, Math.round((progress.processed / progress.total) * 100))
       : 0;
 
+  const activeSkippedDisplay = initialSkippedRef.current + progress.skipped;
+
   return (
     <div
       className="modal-overlay"
@@ -675,7 +749,21 @@ export default function BulkUploadImagesModal({
           </button>
         </div>
 
-        <div className="modal-body">
+        <div
+          className="modal-body"
+          onDragOver={(e) => {
+            if (!isUploading && !isMatching) {
+              e.preventDefault();
+              setDragActive(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (e.target === e.currentTarget) {
+              setDragActive(false);
+            }
+          }}
+          onDrop={handleDrop}
+        >
           <input
             ref={fileInputRef}
             id="bulk-upload-images-input"
@@ -714,8 +802,8 @@ export default function BulkUploadImagesModal({
               <h3 style={{ marginBottom: 6 }}>Select or drop multiple generated images</h3>
               <p className="bulk-upload-hint">
                 Supports <code>.png</code>, <code>.jpg</code>, and <code>.webp</code> (scales cleanly
-                to 1,600+ images in batches of {UPLOAD_BATCH_SIZE}). Already uploaded and locked
-                images are automatically skipped so retries resume where they left off.
+                to 1,500+ images, up to {MAX_UPLOAD_CONCURRENCY} concurrent uploads with automatic
+                retry). Already uploaded and locked images are skipped automatically.
               </p>
               <button
                 type="button"
@@ -819,7 +907,7 @@ export default function BulkUploadImagesModal({
               {isUploading && (
                 <div
                   className="banner banner-info"
-                  style={{ marginBottom: 0, flexDirection: 'column', gap: 8 }}
+                  style={{ marginBottom: 0, flexDirection: 'column', gap: 10 }}
                 >
                   <div
                     style={{
@@ -830,29 +918,63 @@ export default function BulkUploadImagesModal({
                       flexWrap: 'wrap',
                     }}
                   >
-                    <Loader2 size={18} className="spin" />
-                    <strong>
+                    {isPaused ? (
+                      <Pause size={18} style={{ flexShrink: 0 }} />
+                    ) : (
+                      <Loader2 size={18} className="spin" style={{ flexShrink: 0 }} />
+                    )}
+                    <strong id="bulk-upload-progress-counter">
                       {isCancelling
-                        ? `Cancelling… (${progress.succeeded} / ${progress.total} updated)`
-                        : `${progress.succeeded} / ${progress.total} updated`}
+                        ? `Cancelling… Uploaded ${progress.succeeded} / ${progress.total}`
+                        : isPaused
+                          ? `Paused — Uploaded ${progress.succeeded} / ${progress.total}`
+                          : `Uploaded ${progress.succeeded} / ${progress.total}`}
                     </strong>
                     <span style={{ fontSize: '0.82rem', color: 'var(--ink-secondary)' }}>
-                      Batch {progress.batchIndex} of {progress.totalBatches} ({UPLOAD_BATCH_SIZE}/batch
-                      &middot; saved to Supabase after each batch)
+                      Max {MAX_UPLOAD_CONCURRENCY} concurrent &middot; auto-retries failed once
                     </span>
-                    <span style={{ marginLeft: 'auto', fontSize: '0.82rem', fontWeight: 700 }}>
-                      {progressPct}%
-                    </span>
-                    <button
-                      type="button"
-                      id="bulk-upload-cancel-btn"
-                      className="btn btn-danger btn-sm"
-                      disabled={isCancelling}
-                      onClick={handleCancelUpload}
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        marginLeft: 'auto',
+                        flexWrap: 'wrap',
+                      }}
                     >
-                      <StopCircle size={14} />
-                      {isCancelling ? 'Cancelling…' : 'Cancel'}
-                    </button>
+                      <span
+                        className={`badge ${progress.failed > 0 ? 'badge-locked' : 'badge-neutral'}`}
+                        id="bulk-upload-failed-count"
+                      >
+                        {progress.failed} failed
+                      </span>
+                      <span className="badge badge-neutral" id="bulk-upload-skipped-count">
+                        {activeSkippedDisplay} skipped
+                      </span>
+                      <span style={{ fontSize: '0.82rem', fontWeight: 700, minWidth: 36, textAlign: 'right' }}>
+                        {progressPct}%
+                      </span>
+                      <button
+                        type="button"
+                        id="bulk-upload-pause-btn"
+                        className={`btn btn-sm ${isPaused ? 'btn-primary' : 'btn-secondary'}`}
+                        disabled={isCancelling}
+                        onClick={handleTogglePause}
+                      >
+                        {isPaused ? <Play size={14} /> : <Pause size={14} />}
+                        {isPaused ? 'Resume' : 'Pause'}
+                      </button>
+                      <button
+                        type="button"
+                        id="bulk-upload-cancel-btn"
+                        className="btn btn-danger btn-sm"
+                        disabled={isCancelling}
+                        onClick={handleCancelUpload}
+                      >
+                        <StopCircle size={14} />
+                        {isCancelling ? 'Cancelling…' : 'Cancel'}
+                      </button>
+                    </div>
                   </div>
                   <div className="progress-track" style={{ width: '100%' }}>
                     <div className="progress-fill" style={{ width: `${progressPct}%` }} />
@@ -1092,25 +1214,36 @@ export default function BulkUploadImagesModal({
             {rows.length === 0
               ? `Matching against ${entities.length} entities in "${book.title}".`
               : isUploading
-                ? `${progress.succeeded} / ${progress.total} updated (batch ${progress.batchIndex}/${progress.totalBatches})`
+                ? `Uploaded ${progress.succeeded} / ${progress.total} · ${progress.failed} failed · ${activeSkippedDisplay} skipped`
                 : pendingUploadCount > 0
-                  ? `${pendingUploadCount} image${pendingUploadCount === 1 ? '' : 's'} queued in batches of ${UPLOAD_BATCH_SIZE} (WebP).`
+                  ? `${pendingUploadCount} image${pendingUploadCount === 1 ? '' : 's'} queued (max ${MAX_UPLOAD_CONCURRENCY} concurrent, WebP).`
                   : uploadedCount > 0
                     ? `${uploadedCount} image${uploadedCount === 1 ? '' : 's'} saved to Supabase.`
                     : 'Assign unmatched files or select more images to upload.'}
           </div>
 
-          <div style={{ display: 'flex', gap: 10 }}>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             {isUploading ? (
-              <button
-                type="button"
-                className="btn btn-danger"
-                disabled={isCancelling}
-                onClick={handleCancelUpload}
-              >
-                <StopCircle size={16} />
-                {isCancelling ? 'Cancelling…' : 'Cancel Upload'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={`btn ${isPaused ? 'btn-primary' : 'btn-secondary'}`}
+                  disabled={isCancelling}
+                  onClick={handleTogglePause}
+                >
+                  {isPaused ? <Play size={16} /> : <Pause size={16} />}
+                  {isPaused ? 'Resume' : 'Pause'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={isCancelling}
+                  onClick={handleCancelUpload}
+                >
+                  <StopCircle size={16} />
+                  {isCancelling ? 'Cancelling…' : 'Cancel Upload'}
+                </button>
+              </>
             ) : (
               <button type="button" className="btn btn-secondary" onClick={onClose}>
                 {uploadedCount > 0 && pendingUploadCount === 0 ? 'Done' : 'Close'}
@@ -1126,9 +1259,11 @@ export default function BulkUploadImagesModal({
             >
               {isUploading ? (
                 <>
-                  <Loader2 size={16} className="spin" />
+                  {isPaused ? <Pause size={16} /> : <Loader2 size={16} className="spin" />}
                   <span>
-                    {progress.succeeded} / {progress.total} updated
+                    {isPaused
+                      ? `Paused (${progress.succeeded} / ${progress.total})`
+                      : `Uploaded ${progress.succeeded} / ${progress.total}`}
                   </span>
                 </>
               ) : (
